@@ -1,0 +1,319 @@
+//! `wlt show <name>` — full detail on one wallet.
+
+use colored::Colorize;
+
+use crate::store::local;
+
+pub fn run(name: &str) -> Result<(), String> {
+    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+
+    // Fetch wallet
+    let wallet = conn
+        .query_row(
+            "SELECT name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
+                    address, owner, status, origin, key_storage, threshold,
+                    created, last_audit, seed_ref, env_var, accept_risk, tags
+             FROM wallets WHERE name = ?1",
+            [name],
+            |row| {
+                Ok(WalletDetail {
+                    name: row.get(0)?,
+                    tier: row.get(1)?,
+                    wallet_type: row.get(2)?,
+                    chain_family: row.get(3)?,
+                    chains_deployed: row.get::<_, String>(4)?,
+                    chains_planned: row.get::<_, String>(5)?,
+                    address: row.get(6)?,
+                    owner: row.get(7)?,
+                    status: row.get(8)?,
+                    origin: row.get(9)?,
+                    key_storage: row.get(10)?,
+                    threshold: row.get(11)?,
+                    created: row.get(12)?,
+                    last_audit: row.get(13)?,
+                    seed_ref: row.get(14)?,
+                    env_var: row.get(15)?,
+                    accept_risk: row.get(16)?,
+                    tags: row.get::<_, String>(17)?,
+                })
+            },
+        )
+        .map_err(|_| format!("Wallet '{}' not found.", name))?;
+
+    // Fetch signers
+    let mut signer_stmt = conn
+        .prepare(
+            "SELECT name, address, device, software, browser_profile, derivation_path
+             FROM signers WHERE wallet_name = ?1 ORDER BY name",
+        )
+        .map_err(|e| format!("Query error: {}", e))?;
+
+    let signers: Vec<SignerDetail> = signer_stmt
+        .query_map([name], |row| {
+            Ok(SignerDetail {
+                name: row.get(0)?,
+                address: row.get(1)?,
+                device: row.get(2)?,
+                software: row.get(3)?,
+                browser_profile: row.get(4)?,
+                derivation_path: row.get(5)?,
+            })
+        })
+        .map_err(|e| format!("Query error: {}", e))?
+        .filter_map(|r| r.ok())
+        .collect();
+
+    // Fetch identities
+    let mut id_stmt = conn
+        .prepare(
+            "SELECT identity_type, value, expires
+             FROM identities WHERE wallet_name = ?1",
+        )
+        .map_err(|e| format!("Query error: {}", e))?;
+
+    let identities: Vec<(String, String, Option<String>)> = id_stmt
+        .query_map([name], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(|e| format!("Query error: {}", e))?
+        .filter_map(|r| r.ok())
+        .collect();
+
+    // Fetch recent journal entries
+    let mut journal_stmt = conn
+        .prepare(
+            "SELECT date, text, tx_hash, tx_chain
+             FROM journal WHERE wallet_name = ?1
+             ORDER BY date DESC, id DESC LIMIT 10",
+        )
+        .map_err(|e| format!("Query error: {}", e))?;
+
+    let journal: Vec<JournalDetail> = journal_stmt
+        .query_map([name], |row| {
+            Ok(JournalDetail {
+                date: row.get(0)?,
+                text: row.get(1)?,
+                tx_hash: row.get(2)?,
+                tx_chain: row.get(3)?,
+            })
+        })
+        .map_err(|e| format!("Query error: {}", e))?
+        .filter_map(|r| r.ok())
+        .collect();
+
+    // ── Display ─────────────────────────────────────────────────
+
+    // Status line
+    let status_icon = match wallet.status.as_str() {
+        "compromised" => "✗ COMPROMISED".red().bold().to_string(),
+        "retired" => "○ retired".dimmed().to_string(),
+        "winding-down" => "◌ winding down".yellow().to_string(),
+        _ => "● active".green().to_string(),
+    };
+
+    println!();
+    println!("  {}  {}", wallet.name.bold(), status_icon);
+    println!();
+
+    // Core info
+    println!("  {:<16} {}", "Address:".dimmed(), wallet.address);
+    println!("  {:<16} {}", "Tier:".dimmed(), wallet.tier);
+    println!("  {:<16} {}", "Type:".dimmed(), format_type(&wallet.wallet_type));
+    println!("  {:<16} {}", "Chain:".dimmed(), wallet.chain_family);
+    if !wallet.chains_deployed.is_empty() {
+        println!("  {:<16} {}", "Deployed on:".dimmed(), wallet.chains_deployed);
+    }
+    if !wallet.chains_planned.is_empty() {
+        println!("  {:<16} {}", "Planned:".dimmed(), wallet.chains_planned);
+    }
+    println!("  {:<16} {}", "Owner:".dimmed(), wallet.owner);
+    println!("  {:<16} {}", "Origin:".dimmed(), wallet.origin);
+    println!("  {:<16} {}", "Key storage:".dimmed(), wallet.key_storage);
+    if let Some(ref threshold) = wallet.threshold {
+        println!("  {:<16} {}", "Threshold:".dimmed(), threshold);
+    }
+    println!("  {:<16} {}", "Created:".dimmed(), wallet.created);
+    if let Some(ref audit) = wallet.last_audit {
+        println!("  {:<16} {}", "Last audit:".dimmed(), audit);
+    }
+    if let Some(ref seed) = wallet.seed_ref {
+        println!("  {:<16} {}", "Seed backup:".dimmed(), seed);
+    }
+    if let Some(ref env) = wallet.env_var {
+        println!("  {:<16} {}", "Env var:".dimmed(), env);
+    }
+    if !wallet.tags.is_empty() {
+        println!("  {:<16} {}", "Tags:".dimmed(), wallet.tags);
+    }
+    if let Some(ref risk) = wallet.accept_risk {
+        println!("  {:<16} {}", "Risk accepted:".dimmed(), risk);
+    }
+
+    // Explorer links
+    println!();
+    println!("  {}", "Explorers:".dimmed());
+    if wallet.chain_family == "evm" {
+        println!(
+            "    {}  https://etherscan.io/address/{}",
+            "eth:".dimmed(),
+            wallet.address
+        );
+        if wallet.chains_deployed.contains("avax") {
+            println!(
+                "    {} https://snowtrace.io/address/{}",
+                "avax:".dimmed(),
+                wallet.address
+            );
+        }
+        if wallet.chains_deployed.contains("base") {
+            println!(
+                "    {} https://basescan.org/address/{}",
+                "base:".dimmed(),
+                wallet.address
+            );
+        }
+        if wallet.chains_deployed.contains("arb") {
+            println!(
+                "    {}  https://arbiscan.io/address/{}",
+                "arb:".dimmed(),
+                wallet.address
+            );
+        }
+    } else if wallet.chain_family == "solana" {
+        println!(
+            "    {}  https://solscan.io/account/{}",
+            "sol:".dimmed(),
+            wallet.address
+        );
+    }
+
+    // Multisig UI link
+    if wallet.wallet_type == "safe" {
+        println!();
+        println!(
+            "  {:<16} https://app.safe.global/eth:{}",
+            "Safe UI:".dimmed(),
+            wallet.address
+        );
+    } else if wallet.wallet_type == "squads" {
+        println!();
+        println!(
+            "  {:<16} https://v4.squads.so/squad/{}",
+            "Squads UI:".dimmed(),
+            wallet.address
+        );
+    }
+
+    // Signers
+    if !signers.is_empty() {
+        println!();
+        println!(
+            "  {} ({})",
+            "Signers:".dimmed(),
+            wallet.threshold.as_deref().unwrap_or("?")
+        );
+        for s in &signers {
+            let short_addr = shorten_address(&s.address);
+            let location = if let Some(ref bp) = s.browser_profile {
+                format!("{} / {} / {}", s.device, s.software, bp)
+            } else {
+                format!("{} / {}", s.device, s.software)
+            };
+            println!("    {:<20} {}  {}", s.name, short_addr.dimmed(), location);
+        }
+    }
+
+    // Identities
+    if !identities.is_empty() {
+        println!();
+        println!("  {}", "Identities:".dimmed());
+        for (itype, value, expires) in &identities {
+            if let Some(exp) = expires {
+                println!("    {} = {}  (expires {})", itype, value, exp);
+            } else {
+                println!("    {} = {}", itype, value);
+            }
+        }
+    }
+
+    // Journal
+    if !journal.is_empty() {
+        println!();
+        println!("  {} (latest {})", "Journal:".dimmed(), journal.len());
+        for entry in &journal {
+            let mut line = format!("    {} | {}", entry.date.dimmed(), entry.text);
+            if let Some(ref tx) = entry.tx_hash {
+                let chain = entry.tx_chain.as_deref().unwrap_or("eth");
+                line = format!("{}\n         tx: {}", line, format_tx_link(tx, chain).dimmed());
+            }
+            println!("{}", line);
+        }
+    }
+
+    println!();
+
+    Ok(())
+}
+
+fn format_type(t: &str) -> &str {
+    match t {
+        "safe" => "Safe (Gnosis)",
+        "squads" => "Squads v4",
+        "eoa" => "EOA",
+        _ => t,
+    }
+}
+
+fn shorten_address(addr: &str) -> String {
+    if addr.len() > 12 {
+        format!("{}...{}", &addr[..6], &addr[addr.len() - 4..])
+    } else {
+        addr.to_string()
+    }
+}
+
+fn format_tx_link(hash: &str, chain: &str) -> String {
+    match chain {
+        "eth" => format!("https://etherscan.io/tx/{}", hash),
+        "avax" => format!("https://snowtrace.io/tx/{}", hash),
+        "base" => format!("https://basescan.org/tx/{}", hash),
+        "arb" => format!("https://arbiscan.io/tx/{}", hash),
+        "sol" => format!("https://solscan.io/tx/{}", hash),
+        _ => hash.to_string(),
+    }
+}
+
+struct WalletDetail {
+    name: String,
+    tier: String,
+    wallet_type: String,
+    chain_family: String,
+    chains_deployed: String,
+    chains_planned: String,
+    address: String,
+    owner: String,
+    status: String,
+    origin: String,
+    key_storage: String,
+    threshold: Option<String>,
+    created: String,
+    last_audit: Option<String>,
+    seed_ref: Option<String>,
+    env_var: Option<String>,
+    accept_risk: Option<String>,
+    tags: String,
+}
+
+struct SignerDetail {
+    name: String,
+    address: String,
+    device: String,
+    software: String,
+    browser_profile: Option<String>,
+    derivation_path: Option<String>,
+}
+
+struct JournalDetail {
+    date: String,
+    text: String,
+    tx_hash: Option<String>,
+    tx_chain: Option<String>,
+}

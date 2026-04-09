@@ -289,9 +289,52 @@ fn main() {
     match cli.command {
         None => {
             // Bare `wlt` — show summary with nag
-            println!("wlt v{}", env!("CARGO_PKG_VERSION"));
-            println!();
-            println!("Run `wlt init` to get started, or `wlt help` for commands.");
+            if let Ok(conn) = store::local::init_db() {
+                let count: i64 = conn
+                    .query_row("SELECT COUNT(*) FROM wallets", [], |row| row.get(0))
+                    .unwrap_or(0);
+
+                if count == 0 {
+                    println!("wlt v{}", env!("CARGO_PKG_VERSION"));
+                    println!();
+                    println!("No wallets yet. Run `wlt create evm` to get started.");
+                } else {
+                    // Show summary by owner
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT owner, COUNT(*),
+                                    SUM(CASE WHEN status = 'compromised' THEN 1 ELSE 0 END)
+                             FROM wallets GROUP BY owner ORDER BY owner",
+                        )
+                        .unwrap();
+                    let rows: Vec<(String, i64, i64)> = stmt
+                        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                        .unwrap()
+                        .filter_map(|r| r.ok())
+                        .collect();
+
+                    // TODO: add nag line from audit checks
+
+                    for (owner, total, compromised) in &rows {
+                        let comp_note = if *compromised > 0 {
+                            format!(" ({} compromised)", compromised)
+                        } else {
+                            String::new()
+                        };
+                        println!("{}: {} wallet{}{}", owner, total,
+                            if *total == 1 { "" } else { "s" }, comp_note);
+                    }
+                    println!();
+                    println!(
+                        "{} wallets total. `wlt ls` for full list.",
+                        rows.iter().map(|(_, c, _)| c).sum::<i64>()
+                    );
+                }
+            } else {
+                println!("wlt v{}", env!("CARGO_PKG_VERSION"));
+                println!();
+                println!("Run `wlt init` to get started.");
+            }
         }
         Some(cmd) => match cmd {
             Commands::Init { new_machine } => {
@@ -303,6 +346,28 @@ fn main() {
             Commands::Sync { pull, push } => {
                 println!("wlt sync (pull: {}, push: {})", pull, push);
                 // TODO: Phase 0
+            }
+            Commands::Ls {
+                tier,
+                owner,
+                chain,
+                device,
+                tag,
+                status,
+                software,
+            } => {
+                if let Err(e) =
+                    commands::ls::run(tier, owner, chain, device, tag, status, software)
+                {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Show { name } => {
+                if let Err(e) = commands::show::run(&name) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
             }
             Commands::Create {
                 chain,
