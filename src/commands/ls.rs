@@ -1,6 +1,6 @@
 //! `wlt ls` — list wallets with optional filters.
 
-use colored::Colorize;
+use comfy_table::{modifiers::UTF8_ROUND_CORNERS, presets::UTF8_FULL, Attribute, Cell, Color, ContentArrangement, Table};
 
 use crate::store::local;
 
@@ -95,34 +95,72 @@ pub fn run(
     let wallets: Vec<WalletRow> = rows.filter_map(|r| r.ok()).collect();
 
     if wallets.is_empty() {
-        println!("{}", "No wallets found.".dimmed());
+        eprintln!("No wallets found.");
         return Ok(());
     }
 
-    // Group by owner
+    // Group by owner and render a table per group
     let mut current_owner = String::new();
+    let mut group: Vec<&WalletRow> = Vec::new();
+
     for w in &wallets {
         if w.owner != current_owner {
-            if !current_owner.is_empty() {
+            if !group.is_empty() {
+                print_table(&current_owner, &group);
                 println!();
             }
-            println!("{}", format!("{}:", w.owner).bold());
             current_owner = w.owner.clone();
+            group.clear();
         }
+        group.push(w);
+    }
+    if !group.is_empty() {
+        print_table(&current_owner, &group);
+    }
 
+    println!();
+    eprintln!(
+        "{} wallet{}",
+        wallets.len(),
+        if wallets.len() == 1 { "" } else { "s" }
+    );
+
+    Ok(())
+}
+
+fn print_table(owner: &str, wallets: &[&WalletRow]) {
+    let mut table = Table::new();
+    table
+        .load_preset(UTF8_FULL)
+        .apply_modifier(UTF8_ROUND_CORNERS)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_header(vec![
+            Cell::new("").add_attribute(Attribute::Dim),
+            Cell::new("Name").add_attribute(Attribute::Bold),
+            Cell::new("Tier"),
+            Cell::new("Type"),
+            Cell::new("Chain"),
+            Cell::new("Address"),
+            Cell::new("Keys"),
+        ]);
+
+    // Set owner as table title
+    println!("{}", owner);
+
+    for w in wallets {
         let status_icon = match w.status.as_str() {
-            "compromised" => "✗".red().to_string(),
-            "retired" => "○".dimmed().to_string(),
-            "winding-down" => "◌".yellow().to_string(),
-            _ => "●".green().to_string(),
+            "compromised" => Cell::new("✗").fg(Color::Red),
+            "retired" => Cell::new("○").add_attribute(Attribute::Dim),
+            "winding-down" => Cell::new("◌").fg(Color::Yellow),
+            _ => Cell::new("●").fg(Color::Green),
         };
 
-        let tier_badge = match w.tier.as_str() {
-            "vault" => "vault".on_blue().white().to_string(),
-            "warm" => "warm".on_yellow().black().to_string(),
-            "hot" => "hot".on_red().white().to_string(),
-            "burner" => "burn".on_bright_red().white().to_string(),
-            _ => w.tier.clone(),
+        let tier_cell = match w.tier.as_str() {
+            "vault" => Cell::new("vault").fg(Color::Cyan).add_attribute(Attribute::Bold),
+            "warm" => Cell::new("warm").fg(Color::Yellow),
+            "hot" => Cell::new("hot").fg(Color::Red),
+            "burner" => Cell::new("burner").fg(Color::Magenta),
+            _ => Cell::new(&w.tier),
         };
 
         let type_label = match w.wallet_type.as_str() {
@@ -132,26 +170,27 @@ pub fn run(
             _ => &w.wallet_type,
         };
 
-        let short_addr = shorten_address(&w.address);
+        let key_icon = match w.key_storage.as_str() {
+            "bitwarden" => Cell::new("bw").fg(Color::Blue),
+            "software" => Cell::new("sw"),
+            "device" => Cell::new("hw").fg(Color::Cyan),
+            "seed-only" => Cell::new("seed"),
+            "none" => Cell::new("—").add_attribute(Attribute::Dim),
+            _ => Cell::new("?"),
+        };
 
-        println!(
-            "  {} {:<24} {:>4}  {:<6}  {:<5}  {}",
+        table.add_row(vec![
             status_icon,
-            w.name,
-            tier_badge,
-            type_label,
-            w.chain_family,
-            short_addr.dimmed(),
-        );
+            Cell::new(&w.name),
+            tier_cell,
+            Cell::new(type_label),
+            Cell::new(&w.chain_family),
+            Cell::new(shorten_address(&w.address)).add_attribute(Attribute::Dim),
+            key_icon,
+        ]);
     }
 
-    println!();
-    println!(
-        "{}",
-        format!("{} wallet{}", wallets.len(), if wallets.len() == 1 { "" } else { "s" }).dimmed()
-    );
-
-    Ok(())
+    println!("{table}");
 }
 
 fn shorten_address(addr: &str) -> String {
