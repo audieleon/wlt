@@ -1,3 +1,306 @@
+mod format;
+mod model;
+
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(
+    name = "wlt",
+    about = "Personal wallet management — create, track, and audit crypto wallets",
+    long_about = None,
+    version,
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    // ── Daily use ───────────────────────────────────────────────
+    /// List all wallets (filterable)
+    Ls {
+        #[arg(long)]
+        tier: Option<String>,
+        #[arg(long)]
+        owner: Option<String>,
+        #[arg(long)]
+        chain: Option<String>,
+        #[arg(long)]
+        device: Option<String>,
+        #[arg(long)]
+        tag: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        software: Option<String>,
+    },
+    /// Full detail on one wallet
+    Show { name: String },
+    /// Append a journal entry to a wallet
+    Note {
+        name: String,
+        text: String,
+        /// Attach a transaction hash
+        #[arg(long)]
+        tx: Option<String>,
+        /// Chain for the transaction (default: eth)
+        #[arg(long, default_value = "eth")]
+        tx_chain: String,
+    },
+    /// Show journal for a wallet
+    Notes {
+        name: Option<String>,
+        /// Search across all journals
+        #[arg(long)]
+        search: Option<String>,
+        /// Show only transaction entries
+        #[arg(long)]
+        txs: bool,
+        /// Include archived entries
+        #[arg(long)]
+        all: bool,
+        /// Archive old entries to free Bitwarden space
+        #[arg(long)]
+        trim: bool,
+    },
+    /// Open a wallet in the browser
+    Open {
+        name: String,
+        /// Open Safe/Squads UI instead of explorer
+        #[arg(long)]
+        ui: bool,
+        /// Open Debank portfolio view
+        #[arg(long)]
+        portfolio: bool,
+        /// Open revoke.cash approval manager
+        #[arg(long)]
+        approvals: bool,
+        /// Specific chain explorer
+        #[arg(long)]
+        chain: Option<String>,
+    },
+    /// Lookup an address across wallets and contacts
+    Whois { address: String },
+    /// Show signer map for a multisig
+    Signers { name: String },
+    /// Sanctions screening (Chainalysis)
+    Screen {
+        /// Wallet name, contact name, or raw address
+        target: String,
+    },
+
+    // ── Wallet setup ────────────────────────────────────────────
+    /// Generate a new wallet
+    Create {
+        /// Chain family: evm or sol
+        chain: Option<String>,
+        /// Wallet name
+        name: Option<String>,
+        #[arg(long)]
+        tier: Option<String>,
+        #[arg(long)]
+        owner: Option<String>,
+        #[arg(long)]
+        software: Option<String>,
+        #[arg(long)]
+        device: Option<String>,
+    },
+    /// Track an existing address or multisig
+    Register {
+        /// Type: evm, sol, safe, or squads
+        what: Option<String>,
+        /// Wallet name
+        name: Option<String>,
+        #[arg(long)]
+        address: Option<String>,
+        #[arg(long)]
+        tier: Option<String>,
+        #[arg(long)]
+        owner: Option<String>,
+    },
+    /// Change metadata on a wallet
+    Update {
+        name: String,
+        #[arg(long)]
+        tier: Option<String>,
+        #[arg(long)]
+        owner: Option<String>,
+        #[arg(long)]
+        device: Option<String>,
+        #[arg(long)]
+        software: Option<String>,
+        #[arg(long)]
+        seed_ref: Option<String>,
+        #[arg(long)]
+        env_var: Option<String>,
+        #[arg(long)]
+        accept_risk: Option<String>,
+    },
+    /// Retire a burner and create a fresh replacement
+    Replace { name: String },
+    /// Remove a wallet from tracking
+    Rm { name: String },
+
+    // ── Keys ────────────────────────────────────────────────────
+    /// Key management
+    Key {
+        #[command(subcommand)]
+        action: KeyAction,
+    },
+
+    // ── Signers ─────────────────────────────────────────────────
+    /// Signer management for multisigs
+    Signer {
+        #[command(subcommand)]
+        action: SignerAction,
+    },
+
+    // ── Identity & contacts ─────────────────────────────────────
+    /// Manage on-chain identities (ENS, Farcaster, etc.)
+    Identity {
+        #[command(subcommand)]
+        action: IdentityAction,
+    },
+    /// Manage known external addresses
+    Contact {
+        #[command(subcommand)]
+        action: ContactAction,
+    },
+    /// Add a tag to a wallet
+    Tag { name: String, tag: String },
+    /// Remove a tag from a wallet
+    Untag { name: String, tag: String },
+
+    // ── Safety ──────────────────────────────────────────────────
+    /// Mark a wallet as compromised
+    Compromise { name: String },
+    /// Mark a wallet as retired
+    Retire { name: String },
+    /// Return a wallet to active status
+    Activate { name: String },
+    /// Full health check
+    Audit {
+        /// Show everything including info-level
+        #[arg(long)]
+        verbose: bool,
+        /// One-liner summary only
+        #[arg(long)]
+        brief: bool,
+    },
+    /// Device-specific emergency runbook
+    Emergency,
+
+    // ── System ──────────────────────────────────────────────────
+    /// Sync with Bitwarden
+    Sync {
+        /// Pull from Bitwarden (rebuild local)
+        #[arg(long)]
+        pull: bool,
+        /// Push local changes to Bitwarden
+        #[arg(long)]
+        push: bool,
+    },
+    /// Export wallet data
+    Export {
+        /// Format: csv
+        format: String,
+        /// Include signer details
+        #[arg(long)]
+        full: bool,
+    },
+    /// First-time setup
+    Init {
+        /// Pull existing data from Bitwarden (new machine)
+        #[arg(long)]
+        new_machine: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum KeyAction {
+    /// Add a private key to Bitwarden for a tracked wallet
+    Store { name: String },
+    /// Import a private key, derive address, create entry
+    Import,
+    /// Show key storage status
+    Check { name: Option<String> },
+}
+
+#[derive(Subcommand)]
+enum SignerAction {
+    /// Add a signer to a multisig
+    Add { multisig: String },
+    /// Remove a signer
+    Rm { multisig: String, name: String },
+    /// Update signer device/software
+    Update {
+        multisig: String,
+        name: String,
+        #[arg(long)]
+        device: Option<String>,
+        #[arg(long)]
+        software: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum IdentityAction {
+    /// Attach an identity to a wallet
+    Add {
+        wallet: String,
+        /// Type: ens, farcaster, lens, etc.
+        identity_type: String,
+        value: String,
+        #[arg(long)]
+        expires: Option<String>,
+    },
+    /// Remove an identity
+    Rm {
+        wallet: String,
+        identity_type: String,
+    },
+    /// List all identities
+    Ls,
+}
+
+#[derive(Subcommand)]
+enum ContactAction {
+    /// Add a known external address
+    Add {
+        name: String,
+        address: String,
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Remove a contact
+    Rm { name: String },
+    /// List all contacts
+    Ls,
+}
+
 fn main() {
-    println!("Hello, world!");
+    let cli = Cli::parse();
+
+    match cli.command {
+        None => {
+            // Bare `wlt` — show summary with nag
+            println!("wlt v{}", env!("CARGO_PKG_VERSION"));
+            println!();
+            println!("Run `wlt init` to get started, or `wlt help` for commands.");
+        }
+        Some(cmd) => match cmd {
+            Commands::Init { new_machine } => {
+                println!("wlt init (new_machine: {})", new_machine);
+                // TODO: Phase 0
+            }
+            Commands::Sync { pull, push } => {
+                println!("wlt sync (pull: {}, push: {})", pull, push);
+                // TODO: Phase 0
+            }
+            _ => {
+                println!("Command not yet implemented. Coming soon.");
+            }
+        },
+    }
 }
