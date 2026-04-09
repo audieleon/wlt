@@ -114,37 +114,37 @@ pub fn run(name: &str) -> Result<(), String> {
     println!();
 
     // Core info
-    println!("  {:<16} {}", "Address:".dimmed(), wallet.address);
-    println!("  {:<16} {}", "Tier:".dimmed(), wallet.tier);
+    println!("  {:<16} {}", "Address:".dimmed(), wallet.address.cyan());
+    println!("  {:<16} {}", "Tier:".dimmed(), format_tier(&wallet.tier));
     println!("  {:<16} {}", "Type:".dimmed(), format_type(&wallet.wallet_type));
     println!("  {:<16} {}", "Chain:".dimmed(), wallet.chain_family);
     if !wallet.chains_deployed.is_empty() {
-        println!("  {:<16} {}", "Deployed on:".dimmed(), wallet.chains_deployed);
+        println!("  {:<16} {}", "Deployed on:".dimmed(), wallet.chains_deployed.green());
     }
     if !wallet.chains_planned.is_empty() {
-        println!("  {:<16} {}", "Planned:".dimmed(), wallet.chains_planned);
+        println!("  {:<16} {}", "Planned:".dimmed(), wallet.chains_planned.yellow());
     }
     println!("  {:<16} {}", "Owner:".dimmed(), wallet.owner);
     println!("  {:<16} {}", "Origin:".dimmed(), wallet.origin);
-    println!("  {:<16} {}", "Key storage:".dimmed(), wallet.key_storage);
+    println!("  {:<16} {}", "Key storage:".dimmed(), format_key_storage(&wallet.key_storage));
     if let Some(ref threshold) = wallet.threshold {
-        println!("  {:<16} {}", "Threshold:".dimmed(), threshold);
+        println!("  {:<16} {}", "Threshold:".dimmed(), threshold.bold());
     }
     println!("  {:<16} {}", "Created:".dimmed(), wallet.created);
     if let Some(ref audit) = wallet.last_audit {
         println!("  {:<16} {}", "Last audit:".dimmed(), audit);
     }
     if let Some(ref seed) = wallet.seed_ref {
-        println!("  {:<16} {}", "Seed backup:".dimmed(), seed);
+        println!("  {:<16} {}", "Seed backup:".dimmed(), seed.green());
     }
     if let Some(ref env) = wallet.env_var {
-        println!("  {:<16} {}", "Env var:".dimmed(), env);
+        println!("  {:<16} {}", "Env var:".dimmed(), env.yellow());
     }
     if !wallet.tags.is_empty() {
-        println!("  {:<16} {}", "Tags:".dimmed(), wallet.tags);
+        println!("  {:<16} {}", "Tags:".dimmed(), wallet.tags.cyan());
     }
     if let Some(ref risk) = wallet.accept_risk {
-        println!("  {:<16} {}", "Risk accepted:".dimmed(), risk);
+        println!("  {:<16} {}", "Risk accepted:".dimmed(), risk.yellow());
     }
 
     // Explorer links
@@ -253,12 +253,33 @@ pub fn run(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn format_tier(t: &str) -> colored::ColoredString {
+    match t {
+        "vault" => "vault".cyan().bold(),
+        "warm" => "warm".yellow(),
+        "hot" => "hot".red(),
+        "burner" => "burner".magenta(),
+        _ => t.normal(),
+    }
+}
+
 fn format_type(t: &str) -> &str {
     match t {
         "safe" => "Safe (Gnosis)",
         "squads" => "Squads v4",
         "eoa" => "EOA",
         _ => t,
+    }
+}
+
+fn format_key_storage(k: &str) -> colored::ColoredString {
+    match k {
+        "bitwarden" => "Bitwarden".blue(),
+        "software" => "wallet software".normal(),
+        "device" => "hardware device".cyan(),
+        "seed-only" => "seed phrase only".normal(),
+        "none" => "none (multisig)".dimmed(),
+        _ => k.normal(),
     }
 }
 
