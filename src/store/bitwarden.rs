@@ -1,0 +1,199 @@
+//! Bitwarden CLI integration — the durable encrypted store.
+//!
+//! All wallet data lives in Bitwarden as the source of truth.
+//! This module wraps the `bw` CLI for authentication, folder
+//! management, and CRUD operations on wallet entries.
+
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+
+/// A Bitwarden login item as returned by `bw get item` / `bw list items`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BwItem {
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(rename = "folderId")]
+    pub folder_id: Option<String>,
+    pub notes: Option<String>,
+    pub login: Option<BwLogin>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BwLogin {
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub uris: Option<Vec<BwUri>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BwUri {
+    pub uri: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BwFolder {
+    pub id: String,
+    pub name: String,
+}
+
+/// Check if `bw` is installed and accessible.
+pub fn check_installed() -> bool {
+    Command::new("bw")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// Check if the user is currently logged in and the vault is unlocked.
+/// Returns the session key if unlocked.
+pub fn get_status() -> BwStatus {
+    let output = Command::new("bw")
+        .args(["status"])
+        .output();
+
+    match output {
+        Ok(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if let Ok(status) = serde_json::from_str::<BwStatusResponse>(&stdout) {
+                match status.status.as_str() {
+                    "unlocked" => BwStatus::Unlocked,
+                    "locked" => BwStatus::Locked,
+                    "unauthenticated" => BwStatus::NotLoggedIn,
+                    _ => BwStatus::Unknown,
+                }
+            } else {
+                BwStatus::Unknown
+            }
+        }
+        _ => BwStatus::NotInstalled,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum BwStatus {
+    Unlocked,
+    Locked,
+    NotLoggedIn,
+    NotInstalled,
+    Unknown,
+}
+
+#[derive(Deserialize)]
+struct BwStatusResponse {
+    status: String,
+}
+
+/// Unlock the vault interactively. Returns the session key.
+pub fn unlock() -> Result<String, String> {
+    // bw unlock outputs a line like:
+    // export BW_SESSION="..."
+    let output = Command::new("bw")
+        .args(["unlock", "--raw"])
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(|e| format!("Failed to run bw unlock: {}", e))?;
+
+    if output.status.success() {
+        let session = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if session.is_empty() {
+            Err("bw unlock returned empty session".to_string())
+        } else {
+            Ok(session)
+        }
+    } else {
+        Err("bw unlock failed".to_string())
+    }
+}
+
+/// Login to Bitwarden interactively.
+pub fn login() -> Result<(), String> {
+    let status = Command::new("bw")
+        .args(["login"])
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .status()
+        .map_err(|e| format!("Failed to run bw login: {}", e))?;
+
+    if status.success() {
+        Ok(())
+    } else {
+        Err("bw login failed".to_string())
+    }
+}
+
+/// List all folders, filtered by prefix.
+pub fn list_folders(session: &str, prefix: &str) -> Result<Vec<BwFolder>, String> {
+    let output = bw_cmd(session, &["list", "folders"])?;
+    let folders: Vec<BwFolder> =
+        serde_json::from_str(&output).map_err(|e| format!("Failed to parse folders: {}", e))?;
+    Ok(folders
+        .into_iter()
+        .filter(|f| f.name.starts_with(prefix))
+        .collect())
+}
+
+/// Create a folder. Returns the folder ID.
+pub fn create_folder(session: &str, name: &str) -> Result<String, String> {
+    let encoded = base64_encode(&format!("{{\"name\":\"{}\"}}", name));
+    let output = bw_cmd(session, &["create", "folder", &encoded])?;
+    let folder: BwFolder =
+        serde_json::from_str(&output).map_err(|e| format!("Failed to parse folder: {}", e))?;
+    Ok(folder.id)
+}
+
+/// List items in a specific folder.
+pub fn list_items(session: &str, folder_id: &str) -> Result<Vec<BwItem>, String> {
+    let output = bw_cmd(session, &["list", "items", "--folderid", folder_id])?;
+    serde_json::from_str(&output).map_err(|e| format!("Failed to parse items: {}", e))
+}
+
+/// Create a new login item. Returns the item ID.
+pub fn create_item(session: &str, item: &BwItem) -> Result<String, String> {
+    let json = serde_json::to_string(item).map_err(|e| format!("Failed to serialize: {}", e))?;
+    let encoded = base64_encode(&json);
+    let output = bw_cmd(session, &["create", "item", &encoded])?;
+    let created: BwItem =
+        serde_json::from_str(&output).map_err(|e| format!("Failed to parse created item: {}", e))?;
+    Ok(created.id.unwrap_or_default())
+}
+
+/// Update an existing item.
+pub fn update_item(session: &str, id: &str, item: &BwItem) -> Result<(), String> {
+    let json = serde_json::to_string(item).map_err(|e| format!("Failed to serialize: {}", e))?;
+    let encoded = base64_encode(&json);
+    bw_cmd(session, &["edit", "item", id, &encoded])?;
+    Ok(())
+}
+
+/// Sync the local Bitwarden cache with the server.
+pub fn sync_vault(session: &str) -> Result<(), String> {
+    bw_cmd(session, &["sync"])?;
+    Ok(())
+}
+
+/// Run a `bw` command with the session key and return stdout.
+fn bw_cmd(session: &str, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("bw")
+        .args(args)
+        .env("BW_SESSION", session)
+        .output()
+        .map_err(|e| format!("Failed to run bw: {}", e))?;
+
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(format!("bw {} failed: {}", args.join(" "), stderr))
+    }
+}
+
+/// Base64 encode a string (bw CLI requires base64-encoded JSON for create/edit).
+fn base64_encode(input: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(input.as_bytes())
+}

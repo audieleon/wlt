@@ -1,5 +1,7 @@
+mod commands;
 mod format;
 mod model;
+mod store;
 
 use clap::{Parser, Subcommand};
 
@@ -291,8 +293,10 @@ fn main() {
         }
         Some(cmd) => match cmd {
             Commands::Init { new_machine } => {
-                println!("wlt init (new_machine: {})", new_machine);
-                // TODO: Phase 0
+                if let Err(e) = commands::init::run(new_machine) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
             }
             Commands::Sync { pull, push } => {
                 println!("wlt sync (pull: {}, push: {})", pull, push);
