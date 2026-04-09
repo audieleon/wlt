@@ -1,6 +1,8 @@
+mod chain;
 mod commands;
 mod format;
 mod model;
+mod prompt;
 mod store;
 
 use clap::{Parser, Subcommand};
@@ -301,6 +303,20 @@ fn main() {
             Commands::Sync { pull, push } => {
                 println!("wlt sync (pull: {}, push: {})", pull, push);
                 // TODO: Phase 0
+            }
+            Commands::Create {
+                chain,
+                name,
+                tier,
+                owner,
+                software,
+                device,
+            } => {
+                if let Err(e) = commands::create::run(chain, name, tier, owner, software, device)
+                {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
             }
             _ => {
                 println!("Command not yet implemented. Coming soon.");

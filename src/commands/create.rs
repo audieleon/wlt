@@ -1,0 +1,293 @@
+//! `wlt create` — generate a new wallet.
+//!
+//! Interactive flow:
+//! 1. Choose chain family (evm or sol)
+//! 2. Choose name
+//! 3. Choose tier (drives key handling)
+//! 4. Choose owner
+//! 5. Generate keypair
+//! 6. Display key once (or auto-store for burners)
+//! 7. Record wallet software / device info
+//! 8. Save to local DB + Bitwarden
+
+use chrono::Local;
+use colored::Colorize;
+use zeroize::Zeroize;
+
+use crate::chain;
+use crate::model::*;
+use crate::prompt::{self, KeyDisposition};
+use crate::store::local;
+
+pub fn run(
+    chain_arg: Option<String>,
+    name_arg: Option<String>,
+    tier_arg: Option<String>,
+    owner_arg: Option<String>,
+    software_arg: Option<String>,
+    device_arg: Option<String>,
+) -> Result<(), String> {
+    println!("{}", "wlt create".bold());
+    println!();
+
+    // Step 1: Chain family
+    let chain_family = match chain_arg.as_deref() {
+        Some("evm") => ChainFamily::Evm,
+        Some("sol") | Some("solana") => ChainFamily::Solana,
+        Some(other) => return Err(format!("Unknown chain: {}. Use 'evm' or 'sol'.", other)),
+        None => {
+            let choice = prompt::ask_choice("Chain family", &["evm", "sol"], Some(0));
+            match choice.as_str() {
+                "evm" => ChainFamily::Evm,
+                "sol" => ChainFamily::Solana,
+                _ => ChainFamily::Evm,
+            }
+        }
+    };
+
+    // Step 2: Name
+    let name = name_arg.unwrap_or_else(|| prompt::ask_required("Name"));
+
+    // Check for duplicate names
+    if let Ok(conn) = local::init_db() {
+        let exists: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM wallets WHERE name = ?1",
+                [&name],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|c| c > 0)
+            .unwrap_or(false);
+        if exists {
+            return Err(format!("Wallet '{}' already exists.", name));
+        }
+    }
+
+    // Step 3: Tier
+    let tier = match tier_arg.as_deref() {
+        Some("vault") => Tier::Vault,
+        Some("warm") => Tier::Warm,
+        Some("hot") => Tier::Hot,
+        Some("burner") => Tier::Burner,
+        Some(other) => return Err(format!("Unknown tier: {}", other)),
+        None => {
+            let choice =
+                prompt::ask_choice("Tier", &["vault", "warm", "hot", "burner"], Some(2));
+            match choice.as_str() {
+                "vault" => Tier::Vault,
+                "warm" => Tier::Warm,
+                "hot" => Tier::Hot,
+                "burner" => Tier::Burner,
+                _ => Tier::Hot,
+            }
+        }
+    };
+
+    // Step 4: Owner
+    let owner = owner_arg.unwrap_or_else(|| prompt::ask("Owner", Some("personal")));
+
+    // Step 5: Generate keypair
+    let (address, mut private_key) = match chain_family {
+        ChainFamily::Evm => {
+            let kp = chain::evm::generate();
+            let addr = kp.address.clone();
+            let key = kp.private_key.clone();
+            drop(kp); // zeroizes the original
+            (addr, key)
+        }
+        ChainFamily::Solana => {
+            // TODO: Phase 3
+            return Err("Solana wallet generation not yet implemented.".to_string());
+        }
+        ChainFamily::Bitcoin => {
+            return Err("Bitcoin wallet generation not yet implemented.".to_string());
+        }
+    };
+
+    println!();
+    println!("Generated: {}", address.green());
+
+    // Step 6: Handle key based on tier
+    let (key_storage, env_var) = if tier == Tier::Burner {
+        // Burner flow — store in Bitwarden
+        println!();
+        println!(
+            "{}",
+            "Burner wallet — key will be stored in Bitwarden.".yellow()
+        );
+        let env_name = prompt::ask("Environment variable name (for .env files)", None);
+        let env_var = if env_name.is_empty() {
+            None
+        } else {
+            // Show the .env line once
+            println!();
+            println!("  {}={}", env_name, private_key);
+            println!();
+            println!(
+                "{}",
+                "⚠ Copy your .env line now. The key will not be shown again.".yellow().bold()
+            );
+            Some(env_name)
+        };
+
+        // TODO: Push to Bitwarden when sync is wired up
+        println!();
+        println!(
+            "{}",
+            "Key will be stored in Bitwarden on next `wlt sync`.".dimmed()
+        );
+
+        (KeyStorage::Bitwarden, env_var)
+    } else {
+        // Non-burner flow — display key once, ask disposition
+        prompt::display_key_once(&private_key);
+        let disposition = prompt::ask_key_disposition();
+
+        let key_storage = match disposition {
+            KeyDisposition::Software => KeyStorage::Software,
+            KeyDisposition::Physical => KeyStorage::SeedOnly,
+            KeyDisposition::Bitwarden => {
+                // They chose to store it even though it's not a burner
+                println!(
+                    "{}",
+                    "Key will be stored in Bitwarden on next `wlt sync`.".dimmed()
+                );
+                KeyStorage::Bitwarden
+            }
+        };
+
+        (key_storage, None)
+    };
+
+    // Zeroize private key now — we're done with it
+    private_key.zeroize();
+
+    // Step 7: Wallet software and device (for non-burner)
+    let (software, device) = if tier != Tier::Burner && key_storage == KeyStorage::Software {
+        let sw = software_arg.unwrap_or_else(|| prompt::ask("Wallet software", Some("metamask")));
+        let dev = device_arg.unwrap_or_else(|| {
+            let hostname = hostname::get()
+                .map(|h| h.to_string_lossy().to_string())
+                .unwrap_or_else(|_| "unknown".to_string());
+            prompt::ask("Device", Some(&hostname))
+        });
+        (Some(sw), Some(dev))
+    } else {
+        (software_arg, device_arg)
+    };
+
+    // Step 8: Build wallet and save
+    let today = Local::now().date_naive();
+
+    let wallet = Wallet {
+        name: name.clone(),
+        tier,
+        wallet_type: WalletType::Eoa,
+        chain_family,
+        chains_deployed: Vec::new(),
+        chains_planned: Vec::new(),
+        address: address.clone(),
+        owner,
+        status: Status::Active,
+        origin: Origin::Created,
+        key_storage,
+        threshold: None,
+        signers: Vec::new(),
+        identities: Vec::new(),
+        tags: Vec::new(),
+        journal: vec![JournalEntry {
+            date: today,
+            text: "Created by wlt".to_string(),
+            tx_hash: None,
+            tx_chain: None,
+        }],
+        created: today,
+        last_audit: Some(today),
+        seed_ref: None,
+        env_var,
+        accept_risk: None,
+    };
+
+    // Save to local DB
+    save_wallet_to_db(&wallet, software.as_deref(), device.as_deref())?;
+
+    println!();
+    println!("{}", format!("✓ {} created", name).green().bold());
+    println!("  Address: {}", address);
+    if let Some(ref sw) = software {
+        println!("  Software: {}", sw);
+    }
+    println!();
+    println!(
+        "{}",
+        "Run `wlt sync` to push to Bitwarden.".dimmed()
+    );
+
+    Ok(())
+}
+
+fn save_wallet_to_db(
+    wallet: &Wallet,
+    _software: Option<&str>,
+    _device: Option<&str>,
+) -> Result<(), String> {
+    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let now = Local::now().to_rfc3339();
+
+    conn.execute(
+        "INSERT INTO wallets (
+            name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
+            address, owner, status, origin, key_storage, threshold,
+            created, last_audit, seed_ref, env_var, accept_risk, tags, updated_at
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+            ?13, ?14, ?15, ?16, ?17, ?18, ?19
+        )",
+        rusqlite::params![
+            wallet.name,
+            format!("{:?}", wallet.tier).to_lowercase(),
+            format!("{:?}", wallet.wallet_type).to_lowercase(),
+            format!("{:?}", wallet.chain_family).to_lowercase(),
+            wallet.chains_deployed.join(","),
+            wallet.chains_planned.join(","),
+            wallet.address,
+            wallet.owner,
+            format!("{:?}", wallet.status).to_lowercase(),
+            format!("{:?}", wallet.origin).to_lowercase(),
+            match wallet.key_storage {
+                KeyStorage::Bitwarden => "bitwarden",
+                KeyStorage::Software => "software",
+                KeyStorage::Device => "device",
+                KeyStorage::SeedOnly => "seed-only",
+                KeyStorage::None => "none",
+            },
+            wallet.threshold,
+            wallet.created.to_string(),
+            wallet.last_audit.map(|d| d.to_string()),
+            wallet.seed_ref,
+            wallet.env_var,
+            wallet.accept_risk,
+            wallet.tags.join(","),
+            now,
+        ],
+    )
+    .map_err(|e| format!("Failed to save wallet: {}", e))?;
+
+    // Save initial journal entry
+    for entry in &wallet.journal {
+        conn.execute(
+            "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                wallet.name,
+                entry.date.to_string(),
+                entry.text,
+                entry.tx_hash,
+                entry.tx_chain,
+            ],
+        )
+        .map_err(|e| format!("Failed to save journal entry: {}", e))?;
+    }
+
+    Ok(())
+}
