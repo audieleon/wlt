@@ -1,39 +1,6 @@
 //! Bitwarden notes format — serialize/deserialize wallet data
 //! to and from the INI-like plain text format stored in Bitwarden.
 //!
-//! Format:
-//! ```text
-//! ⚠ MANAGED BY wlt — do not edit manually. Use `wlt update` or `wlt note`.
-//!
-//! [wallet]
-//! tier = vault
-//! type = safe
-//! chains_deployed = eth, avax, base
-//! chains_planned = arb
-//! owner = personal
-//! threshold = 2-of-3
-//! status = active
-//! origin = created
-//! key_storage = none
-//! created = 2026-04-09
-//! last_audit = 2026-04-09
-//! seed_ref = metal-plate-alpha
-//!
-//! [signers]
-//! desktop-metamask = 0xaaaa...1234 | mbp-m4 | metamask | crypto-personal
-//! phone-phantom = 0xbbbb...5678 | iphone-15 | phantom
-//!
-//! [identities]
-//! ens = audieleon.eth | expires 2027-03-15
-//!
-//! [tags]
-//! kim-knows, settlement
-//!
-//! [journal]
-//! 2026-04-09 | Created after wallet drain incident
-//! 2026-04-10 | tx:0xabcd...ef01:eth | Funded with 2 ETH from recovery
-//! ```
-//!
 //! Design constraints:
 //! - No indentation sensitivity (Bitwarden can mangle whitespace)
 //! - Pipe-delimited fields (no nested structures)
@@ -46,22 +13,20 @@ use chrono::NaiveDate;
 
 const HEADER: &str = "⚠ MANAGED BY wlt — do not edit manually. Use `wlt update` or `wlt note`.";
 
+// ── Serializer ──────────────────────────────────────────────────────
+
 /// Serialize a Wallet to the Bitwarden notes format.
 pub fn to_bitwarden_notes(wallet: &Wallet) -> String {
     let mut lines = vec![HEADER.to_string(), String::new()];
 
     // [wallet] section
     lines.push("[wallet]".to_string());
-    lines.push(format!("tier = {:?}", wallet.tier).to_lowercase());
+    lines.push(format!("tier = {}", tier_str(&wallet.tier)));
+    lines.push(format!("type = {}", type_str(&wallet.wallet_type)));
     lines.push(format!(
-        "type = {}",
-        match wallet.wallet_type {
-            WalletType::Eoa => "eoa",
-            WalletType::Safe => "safe",
-            WalletType::Squads => "squads",
-        }
+        "chain_family = {}",
+        chain_family_str(&wallet.chain_family)
     ));
-    lines.push(format!("chain_family = {:?}", wallet.chain_family).to_lowercase());
     if !wallet.chains_deployed.is_empty() {
         lines.push(format!(
             "chains_deployed = {}",
@@ -75,31 +40,11 @@ pub fn to_bitwarden_notes(wallet: &Wallet) -> String {
         ));
     }
     lines.push(format!("owner = {}", wallet.owner));
-    lines.push(format!(
-        "status = {}",
-        match wallet.status {
-            Status::Active => "active",
-            Status::Compromised => "compromised",
-            Status::Retired => "retired",
-            Status::WindingDown => "winding-down",
-        }
-    ));
-    lines.push(format!(
-        "origin = {}",
-        match wallet.origin {
-            Origin::Created => "created",
-            Origin::Imported => "imported",
-        }
-    ));
+    lines.push(format!("status = {}", status_str(&wallet.status)));
+    lines.push(format!("origin = {}", origin_str(&wallet.origin)));
     lines.push(format!(
         "key_storage = {}",
-        match wallet.key_storage {
-            KeyStorage::Bitwarden => "bitwarden",
-            KeyStorage::Software => "software",
-            KeyStorage::Device => "device",
-            KeyStorage::SeedOnly => "seed-only",
-            KeyStorage::None => "none",
-        }
+        key_storage_str(&wallet.key_storage)
     ));
     lines.push(format!("created = {}", wallet.created));
     if let Some(ref audit) = wallet.last_audit {
@@ -123,11 +68,7 @@ pub fn to_bitwarden_notes(wallet: &Wallet) -> String {
         lines.push(String::new());
         lines.push("[signers]".to_string());
         for s in &wallet.signers {
-            let mut parts = vec![
-                s.address.clone(),
-                s.device.clone(),
-                s.software.clone(),
-            ];
+            let mut parts = vec![s.address.clone(), s.device.clone(), s.software.clone()];
             if let Some(ref bp) = s.browser_profile {
                 parts.push(bp.clone());
             }
@@ -173,20 +114,288 @@ pub fn to_bitwarden_notes(wallet: &Wallet) -> String {
     lines.join("\n")
 }
 
+// ── Parser ──────────────────────────────────────────────────────────
+
 /// Parse Bitwarden notes back into wallet metadata.
 /// Returns None if the notes don't start with our header.
 pub fn from_bitwarden_notes(notes: &str) -> Option<PartialWallet> {
     if !notes.starts_with("⚠ MANAGED BY wlt") {
         return None;
     }
-    // TODO: implement full parser in Phase 0
-    // For now, return None — will be implemented before first sync
+
+    let mut wallet = PartialWallet::default();
+    let mut section = "";
+
+    for line in notes.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('⚠') {
+            continue;
+        }
+
+        // Section headers
+        if line.starts_with('[') && line.ends_with(']') {
+            section = match line {
+                "[wallet]" => "wallet",
+                "[signers]" => "signers",
+                "[identities]" => "identities",
+                "[tags]" => "tags",
+                "[journal]" => "journal",
+                _ => "",
+            };
+            continue;
+        }
+
+        match section {
+            "wallet" => parse_wallet_field(&mut wallet, line),
+            "signers" => {
+                if let Some(signer) = parse_signer(line) {
+                    wallet.signers.push(signer);
+                }
+            }
+            "identities" => {
+                if let Some(id) = parse_identity(line) {
+                    wallet.identities.push(id);
+                }
+            }
+            "tags" => {
+                wallet.tags = line.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            }
+            "journal" => {
+                if let Some(entry) = parse_journal_entry(line) {
+                    wallet.journal.push(entry);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Some(wallet)
+}
+
+fn parse_wallet_field(wallet: &mut PartialWallet, line: &str) {
+    let Some((key, value)) = line.split_once('=') else {
+        return;
+    };
+    let key = key.trim();
+    let value = value.trim();
+
+    match key {
+        "tier" => wallet.tier = parse_tier(value),
+        "type" => wallet.wallet_type = parse_type(value),
+        "chain_family" => wallet.chain_family = parse_chain_family(value),
+        "chains_deployed" => {
+            wallet.chains_deployed = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        }
+        "chains_planned" => {
+            wallet.chains_planned = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        }
+        "owner" => wallet.owner = value.to_string(),
+        "status" => wallet.status = parse_status(value),
+        "origin" => wallet.origin = parse_origin(value),
+        "key_storage" => wallet.key_storage = parse_key_storage(value),
+        "created" => wallet.created = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok(),
+        "last_audit" => wallet.last_audit = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok(),
+        "seed_ref" => wallet.seed_ref = Some(value.to_string()),
+        "env_var" => wallet.env_var = Some(value.to_string()),
+        "threshold" => wallet.threshold = Some(value.to_string()),
+        "accept_risk" => wallet.accept_risk = Some(value.to_string()),
+        _ => {}
+    }
+}
+
+fn parse_signer(line: &str) -> Option<Signer> {
+    let (name, rest) = line.split_once('=')?;
+    let parts: Vec<&str> = rest.split('|').map(|s| s.trim()).collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    Some(Signer {
+        name: name.trim().to_string(),
+        address: parts[0].to_string(),
+        device: parts[1].to_string(),
+        software: parts[2].to_string(),
+        browser_profile: parts.get(3).map(|s| s.to_string()),
+        derivation_path: None,
+    })
+}
+
+fn parse_identity(line: &str) -> Option<Identity> {
+    let (identity_type, rest) = line.split_once('=')?;
+    let rest = rest.trim();
+
+    let (value, expires) = if let Some((val, exp)) = rest.split_once("| expires") {
+        (
+            val.trim().to_string(),
+            NaiveDate::parse_from_str(exp.trim(), "%Y-%m-%d").ok(),
+        )
+    } else {
+        (rest.to_string(), None)
+    };
+
+    Some(Identity {
+        identity_type: identity_type.trim().to_string(),
+        value,
+        expires,
+    })
+}
+
+fn parse_journal_entry(line: &str) -> Option<JournalEntry> {
+    let parts: Vec<&str> = line.splitn(3, '|').map(|s| s.trim()).collect();
+    if parts.is_empty() {
+        return None;
+    }
+
+    let date = NaiveDate::parse_from_str(parts[0], "%Y-%m-%d").ok()?;
+
+    if parts.len() == 2 {
+        // date | text
+        return Some(JournalEntry {
+            date,
+            text: parts[1].to_string(),
+            tx_hash: None,
+            tx_chain: None,
+        });
+    }
+
+    if parts.len() >= 3 {
+        // Check if middle part is a tx reference
+        let middle = parts[1];
+        if let Some(tx_ref) = middle.strip_prefix("tx:") {
+            let (hash, chain) = tx_ref
+                .rsplit_once(':')
+                .map(|(h, c)| (h.to_string(), c.to_string()))
+                .unwrap_or_else(|| (tx_ref.to_string(), "eth".to_string()));
+            return Some(JournalEntry {
+                date,
+                text: parts[2].to_string(),
+                tx_hash: Some(hash),
+                tx_chain: Some(chain),
+            });
+        }
+        // Not a tx — reassemble as text
+        return Some(JournalEntry {
+            date,
+            text: format!("{} | {}", parts[1], parts[2]),
+            tx_hash: None,
+            tx_chain: None,
+        });
+    }
+
     None
 }
 
+// ── String conversion helpers ───────────────────────────────────────
+
+fn tier_str(t: &Tier) -> &'static str {
+    match t {
+        Tier::Vault => "vault",
+        Tier::Warm => "warm",
+        Tier::Hot => "hot",
+        Tier::Burner => "burner",
+    }
+}
+
+fn type_str(t: &WalletType) -> &'static str {
+    match t {
+        WalletType::Eoa => "eoa",
+        WalletType::Safe => "safe",
+        WalletType::Squads => "squads",
+    }
+}
+
+fn chain_family_str(c: &ChainFamily) -> &'static str {
+    match c {
+        ChainFamily::Evm => "evm",
+        ChainFamily::Solana => "solana",
+        ChainFamily::Bitcoin => "bitcoin",
+    }
+}
+
+fn status_str(s: &Status) -> &'static str {
+    match s {
+        Status::Active => "active",
+        Status::Compromised => "compromised",
+        Status::Retired => "retired",
+        Status::WindingDown => "winding-down",
+    }
+}
+
+fn origin_str(o: &Origin) -> &'static str {
+    match o {
+        Origin::Created => "created",
+        Origin::Imported => "imported",
+    }
+}
+
+fn key_storage_str(k: &KeyStorage) -> &'static str {
+    match k {
+        KeyStorage::Bitwarden => "bitwarden",
+        KeyStorage::Software => "software",
+        KeyStorage::Device => "device",
+        KeyStorage::SeedOnly => "seed-only",
+        KeyStorage::None => "none",
+    }
+}
+
+fn parse_tier(s: &str) -> Tier {
+    match s {
+        "vault" => Tier::Vault,
+        "warm" => Tier::Warm,
+        "hot" => Tier::Hot,
+        "burner" => Tier::Burner,
+        _ => Tier::Hot,
+    }
+}
+
+fn parse_type(s: &str) -> WalletType {
+    match s {
+        "eoa" => WalletType::Eoa,
+        "safe" => WalletType::Safe,
+        "squads" => WalletType::Squads,
+        _ => WalletType::Eoa,
+    }
+}
+
+fn parse_chain_family(s: &str) -> ChainFamily {
+    match s {
+        "evm" => ChainFamily::Evm,
+        "solana" => ChainFamily::Solana,
+        "bitcoin" => ChainFamily::Bitcoin,
+        _ => ChainFamily::Evm,
+    }
+}
+
+fn parse_status(s: &str) -> Status {
+    match s {
+        "active" => Status::Active,
+        "compromised" => Status::Compromised,
+        "retired" => Status::Retired,
+        "winding-down" => Status::WindingDown,
+        _ => Status::Active,
+    }
+}
+
+fn parse_origin(s: &str) -> Origin {
+    match s {
+        "created" => Origin::Created,
+        "imported" => Origin::Imported,
+        _ => Origin::Created,
+    }
+}
+
+fn parse_key_storage(s: &str) -> KeyStorage {
+    match s {
+        "bitwarden" => KeyStorage::Bitwarden,
+        "software" => KeyStorage::Software,
+        "device" => KeyStorage::Device,
+        "seed-only" => KeyStorage::SeedOnly,
+        "none" => KeyStorage::None,
+        _ => KeyStorage::None,
+    }
+}
+
 /// Partial wallet data parsed from Bitwarden notes.
-/// Combined with the entry's name, username (address), URL, and folder
-/// to reconstruct a full Wallet.
+#[derive(Debug)]
 pub struct PartialWallet {
     pub tier: Tier,
     pub wallet_type: WalletType,
@@ -202,9 +411,298 @@ pub struct PartialWallet {
     pub identities: Vec<Identity>,
     pub tags: Vec<String>,
     pub journal: Vec<JournalEntry>,
-    pub created: NaiveDate,
+    pub created: Option<NaiveDate>,
     pub last_audit: Option<NaiveDate>,
     pub seed_ref: Option<String>,
     pub env_var: Option<String>,
     pub accept_risk: Option<String>,
+}
+
+impl Default for PartialWallet {
+    fn default() -> Self {
+        Self {
+            tier: Tier::Hot,
+            wallet_type: WalletType::Eoa,
+            chain_family: ChainFamily::Evm,
+            chains_deployed: Vec::new(),
+            chains_planned: Vec::new(),
+            owner: "personal".to_string(),
+            status: Status::Active,
+            origin: Origin::Created,
+            key_storage: KeyStorage::None,
+            threshold: None,
+            signers: Vec::new(),
+            identities: Vec::new(),
+            tags: Vec::new(),
+            journal: Vec::new(),
+            created: None,
+            last_audit: None,
+            seed_ref: None,
+            env_var: None,
+            accept_risk: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_wallet() -> Wallet {
+        Wallet {
+            name: "fortress-main".to_string(),
+            tier: Tier::Vault,
+            wallet_type: WalletType::Safe,
+            chain_family: ChainFamily::Evm,
+            chains_deployed: vec!["eth".to_string(), "avax".to_string()],
+            chains_planned: vec!["base".to_string()],
+            address: "0x9abc000000000000000000000000000000000def".to_string(),
+            owner: "personal".to_string(),
+            status: Status::Active,
+            origin: Origin::Created,
+            key_storage: KeyStorage::None,
+            threshold: Some("2-of-3".to_string()),
+            signers: vec![
+                Signer {
+                    name: "desktop-metamask".to_string(),
+                    address: "0xaaaa000000000000000000000000000000001234".to_string(),
+                    device: "mbp-m4".to_string(),
+                    software: "metamask".to_string(),
+                    browser_profile: Some("crypto-personal".to_string()),
+                    derivation_path: None,
+                },
+                Signer {
+                    name: "phone-phantom".to_string(),
+                    address: "0xbbbb000000000000000000000000000000005678".to_string(),
+                    device: "iphone-15".to_string(),
+                    software: "phantom".to_string(),
+                    browser_profile: None,
+                    derivation_path: None,
+                },
+            ],
+            identities: vec![Identity {
+                identity_type: "ens".to_string(),
+                value: "audieleon.eth".to_string(),
+                expires: Some(NaiveDate::from_ymd_opt(2027, 3, 15).unwrap()),
+            }],
+            tags: vec!["kim-knows".to_string(), "settlement".to_string()],
+            journal: vec![
+                JournalEntry {
+                    date: NaiveDate::from_ymd_opt(2026, 4, 9).unwrap(),
+                    text: "Created after wallet drain incident".to_string(),
+                    tx_hash: None,
+                    tx_chain: None,
+                },
+                JournalEntry {
+                    date: NaiveDate::from_ymd_opt(2026, 4, 10).unwrap(),
+                    text: "Funded with 2 ETH from recovery".to_string(),
+                    tx_hash: Some("0xabcdef01".to_string()),
+                    tx_chain: Some("eth".to_string()),
+                },
+            ],
+            created: NaiveDate::from_ymd_opt(2026, 4, 9).unwrap(),
+            last_audit: Some(NaiveDate::from_ymd_opt(2026, 4, 9).unwrap()),
+            seed_ref: Some("metal-plate-alpha".to_string()),
+            env_var: None,
+            accept_risk: None,
+        }
+    }
+
+    #[test]
+    fn serialization_starts_with_header() {
+        let notes = to_bitwarden_notes(&sample_wallet());
+        assert!(notes.starts_with("⚠ MANAGED BY wlt"));
+    }
+
+    #[test]
+    fn roundtrip_wallet_fields() {
+        let wallet = sample_wallet();
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+
+        assert_eq!(parsed.tier, wallet.tier);
+        assert_eq!(parsed.wallet_type, wallet.wallet_type);
+        assert_eq!(parsed.chain_family, wallet.chain_family);
+        assert_eq!(parsed.chains_deployed, wallet.chains_deployed);
+        assert_eq!(parsed.chains_planned, wallet.chains_planned);
+        assert_eq!(parsed.owner, wallet.owner);
+        assert_eq!(parsed.status, wallet.status);
+        assert_eq!(parsed.origin, wallet.origin);
+        assert_eq!(parsed.key_storage, wallet.key_storage);
+        assert_eq!(parsed.threshold, wallet.threshold);
+        assert_eq!(parsed.created, Some(wallet.created));
+        assert_eq!(parsed.last_audit, wallet.last_audit);
+        assert_eq!(parsed.seed_ref, wallet.seed_ref);
+        assert_eq!(parsed.env_var, wallet.env_var);
+    }
+
+    #[test]
+    fn roundtrip_signers() {
+        let wallet = sample_wallet();
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+
+        assert_eq!(parsed.signers.len(), 2);
+        assert_eq!(parsed.signers[0].name, "desktop-metamask");
+        assert_eq!(parsed.signers[0].device, "mbp-m4");
+        assert_eq!(parsed.signers[0].software, "metamask");
+        assert_eq!(
+            parsed.signers[0].browser_profile.as_deref(),
+            Some("crypto-personal")
+        );
+        assert_eq!(parsed.signers[1].name, "phone-phantom");
+        assert!(parsed.signers[1].browser_profile.is_none());
+    }
+
+    #[test]
+    fn roundtrip_identities() {
+        let wallet = sample_wallet();
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+
+        assert_eq!(parsed.identities.len(), 1);
+        assert_eq!(parsed.identities[0].identity_type, "ens");
+        assert_eq!(parsed.identities[0].value, "audieleon.eth");
+        assert_eq!(
+            parsed.identities[0].expires,
+            Some(NaiveDate::from_ymd_opt(2027, 3, 15).unwrap())
+        );
+    }
+
+    #[test]
+    fn roundtrip_tags() {
+        let wallet = sample_wallet();
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+
+        assert_eq!(parsed.tags, vec!["kim-knows", "settlement"]);
+    }
+
+    #[test]
+    fn roundtrip_journal() {
+        let wallet = sample_wallet();
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+
+        assert_eq!(parsed.journal.len(), 2);
+
+        // Entry without tx
+        assert_eq!(parsed.journal[0].text, "Created after wallet drain incident");
+        assert!(parsed.journal[0].tx_hash.is_none());
+
+        // Entry with tx
+        assert_eq!(parsed.journal[1].text, "Funded with 2 ETH from recovery");
+        assert_eq!(parsed.journal[1].tx_hash.as_deref(), Some("0xabcdef01"));
+        assert_eq!(parsed.journal[1].tx_chain.as_deref(), Some("eth"));
+    }
+
+    #[test]
+    fn rejects_non_wlt_notes() {
+        assert!(from_bitwarden_notes("just some random notes").is_none());
+        assert!(from_bitwarden_notes("").is_none());
+    }
+
+    #[test]
+    fn minimal_wallet_roundtrips() {
+        let wallet = Wallet {
+            name: "street-dev".to_string(),
+            tier: Tier::Hot,
+            wallet_type: WalletType::Eoa,
+            chain_family: ChainFamily::Evm,
+            chains_deployed: Vec::new(),
+            chains_planned: Vec::new(),
+            address: "0x1234".to_string(),
+            owner: "personal".to_string(),
+            status: Status::Active,
+            origin: Origin::Created,
+            key_storage: KeyStorage::Software,
+            threshold: None,
+            signers: Vec::new(),
+            identities: Vec::new(),
+            tags: Vec::new(),
+            journal: Vec::new(),
+            created: NaiveDate::from_ymd_opt(2026, 4, 9).unwrap(),
+            last_audit: None,
+            seed_ref: None,
+            env_var: None,
+            accept_risk: None,
+        };
+
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+        assert_eq!(parsed.tier, Tier::Hot);
+        assert_eq!(parsed.key_storage, KeyStorage::Software);
+        assert!(parsed.signers.is_empty());
+        assert!(parsed.journal.is_empty());
+    }
+
+    #[test]
+    fn burner_with_env_var() {
+        let wallet = Wallet {
+            name: "burner-w3-testnet".to_string(),
+            tier: Tier::Burner,
+            wallet_type: WalletType::Eoa,
+            chain_family: ChainFamily::Evm,
+            chains_deployed: Vec::new(),
+            chains_planned: Vec::new(),
+            address: "0x5678".to_string(),
+            owner: "w3".to_string(),
+            status: Status::Active,
+            origin: Origin::Created,
+            key_storage: KeyStorage::Bitwarden,
+            threshold: None,
+            signers: Vec::new(),
+            identities: Vec::new(),
+            tags: Vec::new(),
+            journal: Vec::new(),
+            created: NaiveDate::from_ymd_opt(2026, 4, 9).unwrap(),
+            last_audit: None,
+            seed_ref: None,
+            env_var: Some("W3_SECRET_ETHEREUM".to_string()),
+            accept_risk: None,
+        };
+
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+        assert_eq!(parsed.tier, Tier::Burner);
+        assert_eq!(parsed.key_storage, KeyStorage::Bitwarden);
+        assert_eq!(parsed.env_var.as_deref(), Some("W3_SECRET_ETHEREUM"));
+        assert_eq!(parsed.owner, "w3");
+    }
+
+    #[test]
+    fn compromised_wallet_roundtrips() {
+        let wallet = Wallet {
+            name: "old-hot".to_string(),
+            tier: Tier::Hot,
+            wallet_type: WalletType::Eoa,
+            chain_family: ChainFamily::Evm,
+            chains_deployed: Vec::new(),
+            chains_planned: Vec::new(),
+            address: "0xdead".to_string(),
+            owner: "personal".to_string(),
+            status: Status::Compromised,
+            origin: Origin::Imported,
+            key_storage: KeyStorage::None,
+            threshold: None,
+            signers: Vec::new(),
+            identities: Vec::new(),
+            tags: Vec::new(),
+            journal: Vec::new(),
+            created: NaiveDate::from_ymd_opt(2025, 1, 1).unwrap(),
+            last_audit: None,
+            seed_ref: None,
+            env_var: None,
+            accept_risk: Some("Winding down, sweeping dust".to_string()),
+        };
+
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+        assert_eq!(parsed.status, Status::Compromised);
+        assert_eq!(parsed.origin, Origin::Imported);
+        assert_eq!(
+            parsed.accept_risk.as_deref(),
+            Some("Winding down, sweeping dust")
+        );
+    }
 }
