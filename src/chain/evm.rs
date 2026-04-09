@@ -1,16 +1,34 @@
 //! EVM key generation — Ethereum and EVM-compatible chains.
 //!
-//! Generates a random private key, derives the public key and
-//! checksummed address. The private key is returned as a hex
-//! string and must be zeroized by the caller after use.
+//! Two generation modes:
+//! - `generate_from_mnemonic()` — BIP-39 mnemonic → BIP-44 derivation → keypair.
+//!   Used for hot/warm/vault wallets where the seed phrase is the backup.
+//! - `generate_raw()` — random private key, no mnemonic. Used for burners
+//!   where the key goes to Bitwarden and there's no seed to back up.
 
+use bip32::DerivationPath;
+use bip39::Mnemonic;
 use k256::ecdsa::SigningKey;
 use rand::rngs::OsRng;
 use tiny_keccak::{Hasher, Keccak};
 use zeroize::Zeroize;
 
-/// A generated EVM keypair. The private key is hex-encoded
-/// (with 0x prefix). Call `zeroize()` when done.
+/// A generated EVM wallet with mnemonic seed phrase.
+pub struct EvmWalletWithSeed {
+    pub address: String,
+    pub private_key: String,
+    pub mnemonic: String,
+    pub derivation_path: String,
+}
+
+impl Drop for EvmWalletWithSeed {
+    fn drop(&mut self) {
+        self.private_key.zeroize();
+        self.mnemonic.zeroize();
+    }
+}
+
+/// A generated EVM keypair without mnemonic (for burners).
 pub struct EvmKeypair {
     pub address: String,
     pub private_key: String,
@@ -22,30 +40,58 @@ impl Drop for EvmKeypair {
     }
 }
 
-/// Generate a new random EVM keypair.
-pub fn generate() -> EvmKeypair {
+/// Generate a new EVM wallet with a BIP-39 mnemonic.
+///
+/// Uses 24-word mnemonic (256 bits of entropy) and derives
+/// the first account via BIP-44 path m/44'/60'/0'/0/0.
+pub fn generate_with_mnemonic() -> EvmWalletWithSeed {
+    let mnemonic = Mnemonic::generate(24).expect("mnemonic generation should not fail");
+    let mnemonic_phrase = mnemonic.to_string();
+
+    // BIP-39 seed (no passphrase) → BIP-44 derivation m/44'/60'/0'/0/0
+    let seed = mnemonic.to_seed("");
+    let path: DerivationPath = "m/44'/60'/0'/0/0".parse().expect("valid derivation path");
+    let child_xprv = bip32::XPrv::derive_from_path(seed, &path)
+        .expect("derivation should not fail");
+
+    let signing_key = SigningKey::from_bytes(&child_xprv.private_key().to_bytes().into())
+        .expect("derived key should be valid");
+
+    let address = address_from_signing_key(&signing_key);
+    let private_hex = format!("0x{}", hex::encode(child_xprv.private_key().to_bytes()));
+
+    EvmWalletWithSeed {
+        address,
+        private_key: private_hex,
+        mnemonic: mnemonic_phrase,
+        derivation_path: "m/44'/60'/0'/0/0".to_string(),
+    }
+}
+
+/// Generate a raw EVM keypair without mnemonic (for burners).
+pub fn generate_raw() -> EvmKeypair {
     let signing_key = SigningKey::random(&mut OsRng);
-    let private_bytes = signing_key.to_bytes();
-
-    // Derive public key (uncompressed, 65 bytes — drop the 0x04 prefix)
-    let verifying_key = signing_key.verifying_key();
-    let public_bytes = verifying_key.to_encoded_point(false);
-    let public_uncompressed = &public_bytes.as_bytes()[1..]; // skip 0x04 prefix
-
-    // Keccak-256 of public key → last 20 bytes = address
-    let mut hasher = Keccak::v256();
-    let mut hash = [0u8; 32];
-    hasher.update(public_uncompressed);
-    hasher.finalize(&mut hash);
-
-    let address_bytes = &hash[12..];
-    let address = checksum_address(address_bytes);
-    let private_hex = format!("0x{}", hex::encode(private_bytes));
+    let address = address_from_signing_key(&signing_key);
+    let private_hex = format!("0x{}", hex::encode(signing_key.to_bytes()));
 
     EvmKeypair {
         address,
         private_key: private_hex,
     }
+}
+
+/// Derive checksummed address from a signing key.
+fn address_from_signing_key(signing_key: &SigningKey) -> String {
+    let verifying_key = signing_key.verifying_key();
+    let public_bytes = verifying_key.to_encoded_point(false);
+    let public_uncompressed = &public_bytes.as_bytes()[1..];
+
+    let mut hasher = Keccak::v256();
+    let mut hash = [0u8; 32];
+    hasher.update(public_uncompressed);
+    hasher.finalize(&mut hash);
+
+    checksum_address(&hash[12..])
 }
 
 /// EIP-55 checksummed address from raw 20-byte address.
@@ -78,33 +124,85 @@ mod tests {
     use super::*;
 
     #[test]
-    fn generates_valid_address() {
-        let kp = generate();
+    fn raw_generates_valid_address() {
+        let kp = generate_raw();
         assert!(kp.address.starts_with("0x"));
         assert_eq!(kp.address.len(), 42);
     }
 
     #[test]
-    fn generates_valid_private_key() {
-        let kp = generate();
+    fn raw_generates_valid_private_key() {
+        let kp = generate_raw();
         assert!(kp.private_key.starts_with("0x"));
-        assert_eq!(kp.private_key.len(), 66); // 0x + 64 hex chars
+        assert_eq!(kp.private_key.len(), 66);
     }
 
     #[test]
-    fn generates_unique_keys() {
-        let kp1 = generate();
-        let kp2 = generate();
+    fn raw_generates_unique_keys() {
+        let kp1 = generate_raw();
+        let kp2 = generate_raw();
         assert_ne!(kp1.address, kp2.address);
-        assert_ne!(kp1.private_key, kp2.private_key);
+    }
+
+    #[test]
+    fn mnemonic_generates_24_words() {
+        let w = generate_with_mnemonic();
+        let word_count = w.mnemonic.split_whitespace().count();
+        assert_eq!(word_count, 24);
+    }
+
+    #[test]
+    fn mnemonic_generates_valid_address() {
+        let w = generate_with_mnemonic();
+        assert!(w.address.starts_with("0x"));
+        assert_eq!(w.address.len(), 42);
+    }
+
+    #[test]
+    fn mnemonic_generates_valid_private_key() {
+        let w = generate_with_mnemonic();
+        assert!(w.private_key.starts_with("0x"));
+        assert_eq!(w.private_key.len(), 66);
+    }
+
+    #[test]
+    fn mnemonic_derivation_path_is_standard() {
+        let w = generate_with_mnemonic();
+        assert_eq!(w.derivation_path, "m/44'/60'/0'/0/0");
+    }
+
+    #[test]
+    fn mnemonic_is_deterministic() {
+        // Same mnemonic must always produce the same address.
+        let mnemonic_str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+
+        let derive = |s: &str| -> String {
+            let m = Mnemonic::parse(s).unwrap();
+            let seed = m.to_seed("");
+            let path: DerivationPath = "m/44'/60'/0'/0/0".parse().unwrap();
+            let child = bip32::XPrv::derive_from_path(seed, &path).unwrap();
+            let sk = SigningKey::from_bytes(&child.private_key().to_bytes().into()).unwrap();
+            address_from_signing_key(&sk)
+        };
+
+        let addr1 = derive(mnemonic_str);
+        let addr2 = derive(mnemonic_str);
+        assert_eq!(addr1, addr2, "Same mnemonic must produce same address");
+        assert!(addr1.starts_with("0x"));
+        assert_eq!(addr1.len(), 42);
+    }
+
+    #[test]
+    fn mnemonic_generates_unique_wallets() {
+        let w1 = generate_with_mnemonic();
+        let w2 = generate_with_mnemonic();
+        assert_ne!(w1.address, w2.address);
+        assert_ne!(w1.mnemonic, w2.mnemonic);
     }
 
     #[test]
     fn checksum_address_is_eip55() {
-        // Known test vector: all-lowercase should produce mixed case
-        let addr = hex::decode("5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
-            .to_lowercase())
-            .unwrap();
+        let addr = hex::decode("5aaeb6053f3e94c9b9a09f33669435e7ef1beaed").unwrap();
         let checksummed = checksum_address(&addr);
         assert_eq!(checksummed, "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed");
     }

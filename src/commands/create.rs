@@ -87,16 +87,26 @@ pub fn run(
     let owner = owner_arg.unwrap_or_else(|| prompt::ask("Owner", Some("personal")));
 
     // Step 5: Generate keypair
-    let (address, mut private_key) = match chain_family {
-        ChainFamily::Evm => {
-            let kp = chain::evm::generate();
+    // Burners get a raw key (no mnemonic — key goes to Bitwarden).
+    // Everything else gets a BIP-39 mnemonic for physical backup.
+    let (address, mut private_key, mut mnemonic, derivation_path) = match chain_family {
+        ChainFamily::Evm if tier == Tier::Burner => {
+            let kp = chain::evm::generate_raw();
             let addr = kp.address.clone();
             let key = kp.private_key.clone();
-            drop(kp); // zeroizes the original
-            (addr, key)
+            drop(kp);
+            (addr, key, None, None)
+        }
+        ChainFamily::Evm => {
+            let w = chain::evm::generate_with_mnemonic();
+            let addr = w.address.clone();
+            let key = w.private_key.clone();
+            let mnem = w.mnemonic.clone();
+            let path = w.derivation_path.clone();
+            drop(w);
+            (addr, key, Some(mnem), Some(path))
         }
         ChainFamily::Solana => {
-            // TODO: Phase 3
             return Err("Solana wallet generation not yet implemented.".to_string());
         }
         ChainFamily::Bitcoin => {
@@ -106,6 +116,9 @@ pub fn run(
 
     println!();
     println!("Generated: {}", address.green());
+    if let Some(ref path) = derivation_path {
+        println!("Derivation: {}", path.dimmed());
+    }
 
     // Step 6: Handle key based on tier
     let (key_storage, env_var) = if tier == Tier::Burner {
@@ -139,7 +152,10 @@ pub fn run(
 
         (KeyStorage::Bitwarden, env_var)
     } else {
-        // Non-burner flow — display key once, ask disposition
+        // Non-burner flow — display mnemonic + key once, ask disposition
+        if let Some(ref m) = mnemonic {
+            prompt::display_mnemonic_once(m);
+        }
         prompt::display_key_once(&private_key);
         let disposition = prompt::ask_key_disposition();
 
@@ -159,8 +175,11 @@ pub fn run(
         (key_storage, None)
     };
 
-    // Zeroize private key now — we're done with it
+    // Zeroize secrets now — we're done with them
     private_key.zeroize();
+    if let Some(ref mut m) = mnemonic {
+        m.zeroize();
+    }
 
     // Step 7: Wallet software and device (for non-burner)
     let (software, device) = if tier != Tier::Burner && key_storage == KeyStorage::Software {

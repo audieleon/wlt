@@ -81,6 +81,34 @@ pub fn ask_yn(label: &str, default_yes: bool) -> bool {
     }
 }
 
+/// Display a seed phrase with a warning. Shown exactly once.
+pub fn display_mnemonic_once(mnemonic: &str) {
+    println!();
+    println!(
+        "{}",
+        "⚠ SEED PHRASE — write this down NOW. It will not be shown again.".yellow().bold()
+    );
+    println!(
+        "{}",
+        "  This is your wallet recovery backup. Store on metal plate in a safe location.".dimmed()
+    );
+    println!();
+
+    let words: Vec<&str> = mnemonic.split_whitespace().collect();
+    // Display in numbered columns for easy verification
+    let half = (words.len() + 1) / 2;
+    for i in 0..half {
+        let left = format!("  {:>2}. {:<12}", i + 1, words[i]);
+        if i + half < words.len() {
+            println!("{} {:>2}. {}", left, i + half + 1, words[i + half]);
+        } else {
+            println!("{}", left);
+        }
+    }
+
+    println!();
+}
+
 /// Display a private key with a warning, wait for acknowledgment.
 /// The key is displayed exactly once.
 pub fn display_key_once(key: &str) {
