@@ -41,6 +41,13 @@ enum Commands {
     },
     /// Full detail on one wallet
     Show { name: String },
+    /// Print a wallet's raw address (pipeable for clipboard)
+    Addr {
+        name: String,
+        /// Copy to clipboard via pbcopy/xclip/xsel
+        #[arg(long, short)]
+        copy: bool,
+    },
     /// Append a journal entry to a wallet
     Note {
         name: String,
@@ -416,6 +423,12 @@ fn main() {
             }
             Commands::Show { name } => {
                 if let Err(e) = commands::show::run(&name) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Addr { name, copy } => {
+                if let Err(e) = commands::addr::run(&name, copy) {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }
