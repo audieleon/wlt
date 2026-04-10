@@ -33,15 +33,17 @@ pub fn add(name: &str, address: &str, label: Option<String>) -> Result<(), Strin
 
     let label_val = label.unwrap_or_default();
     let today = Local::now().date_naive().to_string();
+    let now = Local::now().to_rfc3339();
 
     conn.execute(
-        "INSERT INTO contacts (name, address, label, chain_family, added, tags)
-         VALUES (?1, ?2, ?3, ?4, ?5, '')
+        "INSERT INTO contacts (name, address, label, chain_family, added, tags, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, '', ?6)
          ON CONFLICT(name) DO UPDATE SET
              address = excluded.address,
              label = excluded.label,
-             chain_family = excluded.chain_family",
-        rusqlite::params![name, address, label_val, chain_family, today],
+             chain_family = excluded.chain_family,
+             updated_at = excluded.updated_at",
+        rusqlite::params![name, address, label_val, chain_family, today, now],
     )
     .map_err(|e| format!("Failed to add contact: {}", e))?;
 
@@ -50,6 +52,7 @@ pub fn add(name: &str, address: &str, label: Option<String>) -> Result<(), Strin
     if !label_val.is_empty() {
         println!("  {}", label_val.dimmed());
     }
+    crate::util::print_sync_hint();
     Ok(())
 }
 

@@ -139,7 +139,9 @@ pub fn init_db() -> Result<Connection> {
             chain_family    TEXT NOT NULL DEFAULT 'evm',
             added           TEXT NOT NULL,
             tags            TEXT NOT NULL DEFAULT '',
-            bw_item_id      TEXT
+            bw_item_id      TEXT,
+            updated_at      TEXT NOT NULL DEFAULT '',
+            last_pushed_at  TEXT
         );
 
         CREATE TABLE IF NOT EXISTS wallet_activity (
@@ -175,7 +177,7 @@ pub fn init_db() -> Result<Connection> {
 
 /// Current schema version. Bump this and add a migration block
 /// in `run_migrations` whenever the schema changes.
-const CURRENT_SCHEMA_VERSION: i64 = 2;
+const CURRENT_SCHEMA_VERSION: i64 = 3;
 
 /// Apply schema migrations from whatever version the DB is on to
 /// `CURRENT_SCHEMA_VERSION`. Each migration is wrapped in a transaction
@@ -234,6 +236,36 @@ fn run_migrations(conn: &Connection) -> Result<()> {
             conn.execute("ALTER TABLE wallets ADD COLUMN last_pushed_at TEXT", [])?;
         }
         conn.execute("INSERT INTO _schema_version (version) VALUES (2)", [])?;
+    }
+
+    if version < 3 {
+        // v3: add updated_at and last_pushed_at to contacts so the same
+        // dirty-detection model works for them. Contacts are now
+        // syncable to Bitwarden.
+        let has_updated: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('contacts') WHERE name = 'updated_at'",
+                [],
+                |row| row.get::<_, i64>(0).map(|c| c > 0),
+            )
+            .unwrap_or(false);
+        if !has_updated {
+            conn.execute(
+                "ALTER TABLE contacts ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        let has_pushed: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('contacts') WHERE name = 'last_pushed_at'",
+                [],
+                |row| row.get::<_, i64>(0).map(|c| c > 0),
+            )
+            .unwrap_or(false);
+        if !has_pushed {
+            conn.execute("ALTER TABLE contacts ADD COLUMN last_pushed_at TEXT", [])?;
+        }
+        conn.execute("INSERT INTO _schema_version (version) VALUES (3)", [])?;
     }
 
     Ok(())

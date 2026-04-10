@@ -12,6 +12,7 @@ use crate::model::*;
 use chrono::NaiveDate;
 
 const HEADER: &str = "⚠ MANAGED BY wlt — do not edit manually. Use `wlt update` or `wlt note`.";
+const CONTACT_HEADER: &str = "⚠ MANAGED BY wlt (contact) — do not edit manually.";
 
 /// Format-version marker that follows the header. Bumping this is a
 /// breaking change to the on-disk Bitwarden notes format and requires
@@ -413,6 +414,100 @@ impl Default for PartialWallet {
             accept_risk: None,
         }
     }
+}
+
+// ── Contact serialization ──────────────────────────────────────────
+
+/// A contact as parsed from Bitwarden notes. Mirrors `model::Contact`
+/// but uses String for chain_family for sync convenience.
+#[derive(Debug, Default)]
+pub struct PartialContact {
+    pub address: String,
+    pub label: String,
+    pub chain_family: String,
+    pub added: Option<NaiveDate>,
+    pub tags: Vec<String>,
+}
+
+/// Serialize a contact to the Bitwarden notes format. Uses a simpler
+/// shape than wallets — contacts have fewer fields and no nested
+/// structures.
+pub fn contact_to_bitwarden_notes(
+    address: &str,
+    label: &str,
+    chain_family: &str,
+    added: &str,
+    tags: &str,
+) -> String {
+    let mut lines = vec![
+        CONTACT_HEADER.to_string(),
+        FORMAT_VERSION.to_string(),
+        String::new(),
+        "[contact]".to_string(),
+        format!("address = {}", address),
+        format!("chain_family = {}", chain_family),
+        format!("added = {}", added),
+    ];
+    if !label.is_empty() {
+        lines.push(format!("label = {}", label));
+    }
+    if !tags.is_empty() {
+        lines.push(String::new());
+        lines.push("[tags]".to_string());
+        lines.push(tags.to_string());
+    }
+    lines.join("\n")
+}
+
+/// Parse a Bitwarden contact item back into a PartialContact.
+/// Returns None if the notes don't have our contact header.
+pub fn contact_from_bitwarden_notes(notes: &str) -> Option<PartialContact> {
+    if !notes.starts_with("⚠ MANAGED BY wlt (contact)") {
+        return None;
+    }
+    let mut contact = PartialContact::default();
+    let mut section = "";
+    for line in notes.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('⚠') || line.starts_with("wlt-format=") {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = match line {
+                "[contact]" => "contact",
+                "[tags]" => "tags",
+                _ => "",
+            };
+            continue;
+        }
+        match section {
+            "contact" => {
+                let Some((key, value)) = line.split_once('=') else {
+                    continue;
+                };
+                let key = key.trim();
+                let value = value.trim();
+                match key {
+                    "address" => contact.address = value.to_string(),
+                    "label" => contact.label = value.to_string(),
+                    "chain_family" => contact.chain_family = value.to_string(),
+                    "added" => {
+                        contact.added = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok();
+                    }
+                    _ => {}
+                }
+            }
+            "tags" => {
+                contact.tags = line
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+    Some(contact)
 }
 
 #[cfg(test)]

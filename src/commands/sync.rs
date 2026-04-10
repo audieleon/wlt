@@ -404,23 +404,136 @@ fn push_to_bitwarden(session: &str) -> Result<(), String> {
         crate::util::mark_wallet_synced(&conn, &wallet.name).ok();
     }
 
+    // Push contacts too. Contacts use a separate format and live in
+    // Wallets/Contacts. Same dirty-tracking semantics as wallets.
+    let (contacts_new, contacts_updated) = push_contacts(session, &conn, &mut folder_cache)?;
+
     // Trigger remote sync so changes are immediately visible across devices
     bw::sync_vault(session)?;
 
     println!();
     println!(
-        "{} {} pushed ({} new, {} updated)",
+        "{} {} wallet{} pushed ({} new, {} updated)",
         "✓".green().bold(),
         wallets.len(),
+        if wallets.len() == 1 { "" } else { "s" },
         created,
         updated
     );
+    if contacts_new + contacts_updated > 0 {
+        println!(
+            "  {} contact{} ({} new, {} updated)",
+            contacts_new + contacts_updated,
+            if contacts_new + contacts_updated == 1 { "" } else { "s" },
+            contacts_new,
+            contacts_updated
+        );
+    }
 
     Ok(())
 }
 
 fn build_bw_item(wallet: &Wallet, folder_id: &str) -> bw::BwItem {
     build_bw_item_with_key(wallet, folder_id, None)
+}
+
+/// Push every dirty contact to Bitwarden under Wallets/Contacts.
+/// Returns (new_count, updated_count). Contacts use a separate
+/// notes format from wallets — see format::contact_to_bitwarden_notes.
+#[allow(clippy::type_complexity)]
+fn push_contacts(
+    session: &str,
+    conn: &rusqlite::Connection,
+    folder_cache: &mut std::collections::HashMap<String, String>,
+) -> Result<(usize, usize), String> {
+    // Load all contacts. We push them all on every sync to keep this
+    // simple — the BW item update is idempotent.
+    let mut stmt = conn
+        .prepare(
+            "SELECT name, address, label, chain_family, added, tags, bw_item_id
+             FROM contacts ORDER BY name",
+        )
+        .map_err(|e| format!("Query error: {}", e))?;
+    let contacts: Vec<(String, String, String, String, String, String, Option<String>)> = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+            ))
+        })
+        .map_err(|e| format!("Query error: {}", e))?
+        .filter_map(|r| r.ok())
+        .collect();
+
+    if contacts.is_empty() {
+        return Ok((0, 0));
+    }
+
+    // Ensure Wallets/Contacts folder exists
+    let folder_name = "Wallets/Contacts";
+    let folder_id = if let Some(id) = folder_cache.get(folder_name) {
+        id.clone()
+    } else {
+        let id = bw::create_folder(session, folder_name)?;
+        folder_cache.insert(folder_name.to_string(), id.clone());
+        id
+    };
+
+    let mut new_count = 0;
+    let mut updated_count = 0;
+
+    for (name, address, label, chain_family, added, tags, existing_id) in &contacts {
+        let notes = format::contact_to_bitwarden_notes(address, label, chain_family, added, tags);
+        let item = bw::BwItem {
+            id: None,
+            item_type: 1,
+            name: name.clone(),
+            folder_id: Some(folder_id.clone()),
+            organization_id: None,
+            collection_ids: None,
+            notes: Some(notes),
+            login: Some(bw::BwLogin {
+                username: Some(address.clone()),
+                password: None,
+                uris: None,
+            }),
+            reprompt: 0,
+            favorite: false,
+        };
+
+        match existing_id {
+            Some(id) if !id.is_empty() => {
+                bw::update_item(session, id, &item)?;
+                println!("  {} contact {}", "↻".yellow(), name);
+                updated_count += 1;
+            }
+            _ => {
+                let new_id = bw::create_item(session, &item)?;
+                conn.execute(
+                    "UPDATE contacts SET bw_item_id = ?1 WHERE name = ?2",
+                    rusqlite::params![new_id, name],
+                )
+                .ok();
+                println!("  {} contact {}", "+".green(), name);
+                new_count += 1;
+            }
+        }
+
+        // Mark contact as synced
+        let now = chrono::Local::now().to_rfc3339();
+        conn.execute(
+            "UPDATE contacts SET last_pushed_at = ?1 WHERE name = ?2",
+            rusqlite::params![now, name],
+        )
+        .ok();
+    }
+
+    Ok((new_count, updated_count))
 }
 
 /// Build a Bitwarden item with an optional private key in the password
@@ -649,17 +762,19 @@ fn pull_from_bitwarden(session: &str) -> Result<(), String> {
 
     let conn = crate::util::db()?;
 
-    // Wipe existing wallet data — Bitwarden is authoritative on pull
+    // Wipe existing wallet AND contact data — Bitwarden is authoritative
     conn.execute_batch(
         "DELETE FROM journal;
          DELETE FROM identities;
          DELETE FROM signers;
-         DELETE FROM wallets;",
+         DELETE FROM wallets;
+         DELETE FROM contacts;",
     )
     .map_err(|e| format!("Failed to clear local cache: {}", e))?;
 
     let mut total = 0;
     let mut skipped = 0;
+    let mut contacts_pulled = 0;
 
     for folder in &folders {
         // Folder name like "Wallets/Personal" → owner "personal"
@@ -669,8 +784,42 @@ fn pull_from_bitwarden(session: &str) -> Result<(), String> {
             .map(|s| s.to_lowercase())
             .unwrap_or_else(|| "personal".to_string());
 
-        // Skip Wallets/Contacts — those are not wallets
+        // Wallets/Contacts gets the contact pull treatment instead
         if owner == "contacts" {
+            let items = bw::list_items(session, &folder.id).unwrap_or_default();
+            for item in &items {
+                let Some(notes) = item.notes.as_deref() else {
+                    skipped += 1;
+                    continue;
+                };
+                let Some(parsed) = format::contact_from_bitwarden_notes(notes) else {
+                    skipped += 1;
+                    continue;
+                };
+                let now = chrono::Local::now().to_rfc3339();
+                conn.execute(
+                    "INSERT INTO contacts (
+                        name, address, label, chain_family, added, tags,
+                        bw_item_id, updated_at, last_pushed_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                    rusqlite::params![
+                        item.name,
+                        parsed.address,
+                        parsed.label,
+                        parsed.chain_family,
+                        parsed
+                            .added
+                            .map(|d| d.to_string())
+                            .unwrap_or_else(|| chrono::Local::now().date_naive().to_string()),
+                        parsed.tags.join(","),
+                        item.id,
+                        now,
+                    ],
+                )
+                .ok();
+                println!("  {} contact {}", "↓".cyan(), item.name);
+                contacts_pulled += 1;
+            }
             continue;
         }
 
@@ -708,11 +857,19 @@ fn pull_from_bitwarden(session: &str) -> Result<(), String> {
 
     println!();
     println!(
-        "{} {} wallets pulled ({} non-wlt items skipped)",
+        "{} {} wallet{} pulled ({} non-wlt items skipped)",
         "✓".green().bold(),
         total,
+        if total == 1 { "" } else { "s" },
         skipped
     );
+    if contacts_pulled > 0 {
+        println!(
+            "  {} contact{} pulled",
+            contacts_pulled,
+            if contacts_pulled == 1 { "" } else { "s" }
+        );
+    }
 
     Ok(())
 }
