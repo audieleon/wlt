@@ -1,4 +1,11 @@
+pub mod config;
 pub mod create;
 pub mod init;
 pub mod ls;
+pub mod note;
+pub mod notes;
+pub mod register;
+pub mod rpc;
 pub mod show;
+pub mod status;
+pub mod sync;

@@ -103,7 +103,7 @@ pub fn run(name: &str) -> Result<(), String> {
 
     // Status line
     let status_icon = match wallet.status.as_str() {
-        "compromised" => "✗ COMPROMISED".red().bold().to_string(),
+        "compromised" => "✗ COMPROMISED".white().on_red().bold().to_string(),
         "retired" => "○ retired".dimmed().to_string(),
         "winding-down" => "◌ winding down".yellow().to_string(),
         _ => "● active".green().to_string(),

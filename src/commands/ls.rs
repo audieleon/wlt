@@ -149,7 +149,7 @@ fn print_table(owner: &str, wallets: &[&WalletRow]) {
 
     for w in wallets {
         let status_icon = match w.status.as_str() {
-            "compromised" => Cell::new("✗").fg(Color::Red),
+            "compromised" => Cell::new("✗").fg(Color::White).bg(Color::Red).add_attribute(Attribute::Bold),
             "retired" => Cell::new("○").add_attribute(Attribute::Dim),
             "winding-down" => Cell::new("◌").fg(Color::Yellow),
             _ => Cell::new("●").fg(Color::Green),

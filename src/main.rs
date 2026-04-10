@@ -219,6 +219,63 @@ enum Commands {
         #[arg(long)]
         new_machine: bool,
     },
+    /// RPC endpoint configuration
+    Rpc {
+        #[command(subcommand)]
+        action: Option<RpcAction>,
+    },
+    /// General application config
+    Config {
+        #[command(subcommand)]
+        action: Option<ConfigAction>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    /// List all config values (secrets masked)
+    Ls {
+        #[arg(long)]
+        show_secrets: bool,
+    },
+    /// Get one value
+    Get {
+        key: String,
+        #[arg(long)]
+        show_secrets: bool,
+    },
+    /// Set a value
+    Set { key: String, value: String },
+    /// Remove a value
+    Unset { key: String },
+}
+
+#[derive(Subcommand)]
+enum RpcAction {
+    /// List configured endpoints (keys masked)
+    Ls {
+        /// Show all keys, even secret ones
+        #[arg(long)]
+        show_secrets: bool,
+    },
+    /// Set an endpoint for one chain
+    Set { chain: String, url: String },
+    /// Remove an endpoint for one chain
+    Unset { chain: String },
+    /// Bulk-populate Alchemy endpoints from a single API key
+    Alchemy {
+        key: String,
+        /// Also include matching testnets
+        #[arg(long)]
+        testnets: bool,
+    },
+    /// Fill in public free endpoints for chains without configured providers
+    Public,
+    /// Test connectivity to one or all endpoints
+    Test {
+        /// Chain id, or "all"
+        chain: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -344,8 +401,10 @@ fn main() {
                 }
             }
             Commands::Sync { pull, push } => {
-                println!("wlt sync (pull: {}, push: {})", pull, push);
-                // TODO: Phase 0
+                if let Err(e) = commands::sync::run(pull, push) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
             }
             Commands::Ls {
                 tier,
@@ -369,6 +428,29 @@ fn main() {
                     std::process::exit(1);
                 }
             }
+            Commands::Note {
+                name,
+                text,
+                tx,
+                tx_chain,
+            } => {
+                if let Err(e) = commands::note::run(&name, &text, tx, tx_chain) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Notes {
+                name,
+                search,
+                txs,
+                all,
+                trim,
+            } => {
+                if let Err(e) = commands::notes::run(name, search, txs, all, trim) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
             Commands::Create {
                 chain,
                 name,
@@ -379,6 +461,68 @@ fn main() {
             } => {
                 if let Err(e) = commands::create::run(chain, name, tier, owner, software, device)
                 {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Register {
+                what,
+                name,
+                address,
+                tier,
+                owner,
+            } => {
+                if let Err(e) = commands::register::run(what, name, address, tier, owner) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Compromise { name } => {
+                if let Err(e) = commands::status::compromise(&name) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Retire { name } => {
+                if let Err(e) = commands::status::retire(&name) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Activate { name } => {
+                if let Err(e) = commands::status::activate(&name) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Rpc { action } => {
+                let result = match action {
+                    None => commands::rpc::list(false),
+                    Some(RpcAction::Ls { show_secrets }) => commands::rpc::list(show_secrets),
+                    Some(RpcAction::Set { chain, url }) => commands::rpc::set(&chain, &url),
+                    Some(RpcAction::Unset { chain }) => commands::rpc::unset(&chain),
+                    Some(RpcAction::Alchemy { key, testnets }) => {
+                        commands::rpc::alchemy(&key, testnets)
+                    }
+                    Some(RpcAction::Public) => commands::rpc::public(),
+                    Some(RpcAction::Test { chain }) => commands::rpc::test(chain),
+                };
+                if let Err(e) = result {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Config { action } => {
+                let result = match action {
+                    None => commands::config::list(false),
+                    Some(ConfigAction::Ls { show_secrets }) => commands::config::list(show_secrets),
+                    Some(ConfigAction::Get { key, show_secrets }) => {
+                        commands::config::get(&key, show_secrets)
+                    }
+                    Some(ConfigAction::Set { key, value }) => commands::config::set(&key, &value),
+                    Some(ConfigAction::Unset { key }) => commands::config::unset(&key),
+                };
+                if let Err(e) = result {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }
