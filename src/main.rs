@@ -5,6 +5,7 @@ mod model;
 mod prompt;
 mod store;
 mod term;
+mod util;
 
 use clap::{Parser, Subcommand};
 
@@ -40,7 +41,7 @@ enum Commands {
         #[arg(long)]
         software: Option<String>,
     },
-    /// Full detail on one wallet
+    /// Full detail on one tracked wallet by name (offline only)
     Show { name: String },
     /// Print a wallet's raw address (pipeable for clipboard)
     Addr {
@@ -104,7 +105,10 @@ enum Commands {
     },
     /// Show signer map for a multisig
     Signers { name: String },
-    /// Identify and assess a wallet, contact, or raw address
+    /// Identify any wallet name, contact name, OR raw address — leads with
+    /// local match if found, else explorer URLs. Optional --ens, --sanctions,
+    /// --open. Use this when you have an address you want to look up; use
+    /// `wlt show` when you have a wallet name and want full detail
     Screen {
         /// Wallet name, contact name, or raw address
         target: String,
@@ -128,6 +132,9 @@ enum Commands {
         /// Force tier-2 lookup even when nonce unchanged
         #[arg(long)]
         deep: bool,
+        /// Skip the "this scans N combinations" confirmation
+        #[arg(long, short)]
+        yes: bool,
     },
 
     // ── Wallet setup ────────────────────────────────────────────
@@ -176,6 +183,9 @@ enum Commands {
         env_var: Option<String>,
         #[arg(long)]
         accept_risk: Option<String>,
+        /// Skip confirmation prompts (e.g. for tier changes)
+        #[arg(long, short)]
+        yes: bool,
     },
     /// Retire a burner and create a fresh replacement
     Replace { name: String },
@@ -250,6 +260,19 @@ enum Commands {
         /// for confirmation by typing the count.
         #[arg(long)]
         delete: bool,
+        /// Show what would be pushed/pulled/deleted without making
+        /// any changes. Safe to run anytime.
+        #[arg(long)]
+        dry_run: bool,
+        /// Force-remove a stale sync.lock file from a previously
+        /// crashed `wlt sync` invocation, then continue.
+        #[arg(long)]
+        unlock: bool,
+        /// Before --pull, dump a CSV backup of the local DB to
+        /// ~/Library/Application Support/wlt/backup-<timestamp>.csv
+        /// so a botched pull is recoverable.
+        #[arg(long)]
+        backup: bool,
     },
     /// Export wallet data
     Export {
@@ -328,12 +351,19 @@ enum RpcAction {
 
 #[derive(Subcommand)]
 enum KeyAction {
-    /// Add a private key to Bitwarden for a tracked wallet
+    /// Mark a tracked wallet for Bitwarden key storage and optionally
+    /// verify a pasted private key against the wallet's address
     Store { name: String },
-    /// Import a private key, derive address, create entry
+    /// Import a wallet from a seed phrase or private key (interactive,
+    /// reads secret from stdin so it stays out of shell history)
     Import,
-    /// Show key storage status
-    Check { name: Option<String> },
+    /// Audit key storage status across one or all wallets, flagging
+    /// vault wallets with no seed_ref backup and hot wallets with no
+    /// key storage configured
+    Check {
+        /// Specific wallet name (default: all)
+        name: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -405,8 +435,15 @@ fn main() {
                     std::process::exit(1);
                 }
             }
-            Commands::Sync { pull, push, delete } => {
-                if let Err(e) = commands::sync::run(pull, push, delete) {
+            Commands::Sync {
+                pull,
+                push,
+                delete,
+                dry_run,
+                unlock,
+                backup,
+            } => {
+                if let Err(e) = commands::sync::run(pull, push, delete, dry_run, unlock, backup) {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }
@@ -506,8 +543,13 @@ fn main() {
                     std::process::exit(1);
                 }
             }
-            Commands::Scan { name, chain, deep } => {
-                if let Err(e) = commands::scan::run(name, chain, deep) {
+            Commands::Scan {
+                name,
+                chain,
+                deep,
+                yes,
+            } => {
+                if let Err(e) = commands::scan::run(name, chain, deep, yes) {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }
@@ -527,6 +569,7 @@ fn main() {
                 seed_ref,
                 env_var,
                 accept_risk,
+                yes,
             } => {
                 if let Err(e) = commands::update::run(
                     &name,
@@ -537,6 +580,7 @@ fn main() {
                     seed_ref,
                     env_var,
                     accept_risk,
+                    yes,
                 ) {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);

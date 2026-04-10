@@ -2,7 +2,6 @@
 
 use colored::Colorize;
 
-use crate::store::local;
 
 pub fn run(
     name: Option<String>,
@@ -11,7 +10,7 @@ pub fn run(
     _all: bool,
     _trim: bool,
 ) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     // Build query
     let mut conditions: Vec<String> = Vec::new();
@@ -26,7 +25,7 @@ pub fn run(
             "text LIKE '%' || ?{} || '%' ESCAPE '\\'",
             params.len() + 1
         ));
-        params.push(Box::new(crate::commands::ls::escape_like(s)));
+        params.push(Box::new(crate::util::escape_like(s)));
     }
     if txs {
         conditions.push("tx_hash IS NOT NULL".to_string());

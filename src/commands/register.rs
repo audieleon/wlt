@@ -9,7 +9,6 @@ use colored::Colorize;
 
 use crate::model::*;
 use crate::prompt;
-use crate::store::local;
 
 pub fn run(
     what_arg: Option<String>,
@@ -48,7 +47,7 @@ pub fn run(
     let name = name_arg.unwrap_or_else(|| prompt::ask_required("Name"));
 
     // Check duplicate
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
     let exists: bool = conn
         .query_row(
             "SELECT COUNT(*) FROM wallets WHERE name = ?1",
@@ -175,16 +174,16 @@ pub fn run(
         )",
         rusqlite::params![
             wallet.name,
-            tier_str(&wallet.tier),
-            wallet_type_str(&wallet.wallet_type),
-            chain_family_str(&wallet.chain_family),
+            wallet.tier.to_string(),
+            wallet.wallet_type.to_string(),
+            wallet.chain_family.to_string(),
             "",
             "",
             wallet.address,
             wallet.owner,
             "active",
             "imported",
-            key_storage_str(&wallet.key_storage),
+            wallet.key_storage.to_string(),
             wallet.threshold,
             wallet.created.to_string(),
             wallet.last_audit.map(|d| d.to_string()),
@@ -212,8 +211,7 @@ pub fn run(
     if let Some(ref t) = threshold {
         println!("  Threshold: {}", t);
     }
-    println!();
-    println!("{}", "Run `wlt sync` to push to Bitwarden.".dimmed());
+    crate::util::print_sync_hint();
 
     Ok(())
 }
@@ -255,37 +253,3 @@ fn validate_address(chain: &ChainFamily, address: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn tier_str(t: &Tier) -> &'static str {
-    match t {
-        Tier::Vault => "vault",
-        Tier::Warm => "warm",
-        Tier::Hot => "hot",
-        Tier::Burner => "burner",
-    }
-}
-
-fn wallet_type_str(t: &WalletType) -> &'static str {
-    match t {
-        WalletType::Eoa => "eoa",
-        WalletType::Safe => "safe",
-        WalletType::Squads => "squads",
-    }
-}
-
-fn chain_family_str(c: &ChainFamily) -> &'static str {
-    match c {
-        ChainFamily::Evm => "evm",
-        ChainFamily::Solana => "solana",
-        ChainFamily::Bitcoin => "bitcoin",
-    }
-}
-
-fn key_storage_str(k: &KeyStorage) -> &'static str {
-    match k {
-        KeyStorage::Bitwarden => "bitwarden",
-        KeyStorage::Software => "software",
-        KeyStorage::Device => "device",
-        KeyStorage::SeedOnly => "seed-only",
-        KeyStorage::None => "none",
-    }
-}

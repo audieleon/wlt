@@ -18,14 +18,35 @@ use crate::format::{self, PartialWallet};
 use crate::model::*;
 use crate::store::{bitwarden as bw, local};
 
-pub fn run(pull: bool, push: bool, delete: bool) -> Result<(), String> {
+pub fn run(
+    pull: bool,
+    push: bool,
+    delete: bool,
+    dry_run: bool,
+    unlock: bool,
+    backup: bool,
+) -> Result<(), String> {
     // Default to push if neither flag set
     let push = push || !pull;
 
+    // --unlock removes a stale lock file from a crashed previous run
+    // and continues with the sync. The lock file is harmless to delete
+    // if no other wlt is actually running.
+    if unlock {
+        let path = local::data_dir().join("sync.lock");
+        if path.exists() {
+            std::fs::remove_file(&path)
+                .map_err(|e| format!("Failed to remove lock: {}", e))?;
+            println!("{} stale sync.lock removed", "✓".green());
+        } else {
+            println!("{}", "no lock file found".dimmed());
+        }
+    }
+
     // Take an exclusive sync lock so two `wlt sync` invocations can't
-    // race to create duplicate Bitwarden items. The lock file is in the
-    // data dir and is removed on Drop.
-    let _lock = SyncLock::acquire()?;
+    // race to create duplicate Bitwarden items. Skip the lock entirely
+    // for dry-run since dry-run doesn't write anything.
+    let _lock = if dry_run { None } else { Some(SyncLock::acquire()?) };
 
     // Need an active session
     let session = std::env::var("BW_SESSION")
@@ -39,22 +60,249 @@ pub fn run(pull: bool, push: bool, delete: bool) -> Result<(), String> {
         return Err("Bitwarden vault is locked. Run: export BW_SESSION=$(bw unlock --raw)".to_string());
     }
 
+    if dry_run {
+        println!("{}", "DRY RUN — no changes will be made".yellow().bold());
+        println!();
+    }
+
     // Pull first if requested (so push doesn't overwrite remote with stale local)
     if pull {
-        pull_from_bitwarden(&session)?;
+        if dry_run {
+            preview_pull(&session)?;
+        } else {
+            // --backup writes a CSV snapshot before destructive ops so a
+            // botched pull is recoverable. Defaults off, recommended on.
+            if backup {
+                write_local_backup()?;
+            }
+            pull_from_bitwarden(&session)?;
+        }
     }
 
     if push {
-        push_to_bitwarden(&session)?;
+        if dry_run {
+            preview_push(&session)?;
+        } else {
+            push_to_bitwarden(&session)?;
+        }
 
         // Delete propagation runs AFTER push so the push side has already
         // recorded any new bw_item_ids in the local DB. Otherwise we might
         // mistakenly think a freshly-pushed wallet is "missing locally".
         if delete {
-            delete_orphaned_bitwarden_items(&session)?;
+            if dry_run {
+                preview_delete(&session)?;
+            } else {
+                delete_orphaned_bitwarden_items(&session)?;
+            }
         }
     }
 
+    Ok(())
+}
+
+// ── Backup ──────────────────────────────────────────────────────────
+
+fn write_local_backup() -> Result<(), String> {
+    use std::io::Write;
+
+    let conn = crate::util::db()?;
+    let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let path = local::data_dir().join(format!("backup-{}.csv", timestamp));
+
+    let mut file = std::fs::File::create(&path)
+        .map_err(|e| format!("Failed to create backup file: {}", e))?;
+
+    writeln!(
+        file,
+        "name,owner,tier,wallet_type,chain_family,address,status,origin,key_storage,threshold,seed_ref,env_var,tags,created,last_audit"
+    )
+    .ok();
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT name, owner, tier, wallet_type, chain_family, address, status,
+                    origin, key_storage, threshold, seed_ref, env_var, tags,
+                    created, last_audit
+             FROM wallets ORDER BY owner, tier, name",
+        )
+        .map_err(|e| format!("Query error: {}", e))?;
+
+    let mut rows = stmt
+        .query([])
+        .map_err(|e| format!("Query error: {}", e))?;
+
+    let mut count = 0;
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let fields: Vec<String> = (0..15)
+            .map(|i| {
+                row.get::<_, Option<String>>(i)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+            })
+            .collect();
+        let escaped: Vec<String> = fields.iter().map(|f| csv_escape(f)).collect();
+        writeln!(file, "{}", escaped.join(",")).ok();
+        count += 1;
+    }
+
+    println!(
+        "{} backup written: {} ({} wallets)",
+        "✓".green(),
+        path.display(),
+        count
+    );
+    Ok(())
+}
+
+fn csv_escape(field: &str) -> String {
+    if field.contains(',') || field.contains('"') || field.contains('\n') {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
+// ── Dry-run preview ─────────────────────────────────────────────────
+
+fn preview_push(session: &str) -> Result<(), String> {
+    println!("{}", "Push preview:".bold());
+    println!();
+
+    let conn = crate::util::db()?;
+    let wallets = load_all_wallets(&conn)?;
+    if wallets.is_empty() {
+        println!("  (no wallets to push)");
+        return Ok(());
+    }
+
+    let folders = bw::list_folders(session, "Wallets/").unwrap_or_default();
+    let folder_names: std::collections::HashSet<String> =
+        folders.into_iter().map(|f| f.name).collect();
+
+    let mut new_count = 0;
+    let mut update_count = 0;
+    let mut new_folders = std::collections::HashSet::new();
+
+    for wallet in &wallets {
+        let folder_name = format!("Wallets/{}", capitalize(&wallet.owner));
+        if !folder_names.contains(&folder_name) && !new_folders.contains(&folder_name) {
+            println!("  {} folder {}", "+".green(), folder_name.cyan());
+            new_folders.insert(folder_name.clone());
+        }
+
+        let existing_id: Option<String> = conn
+            .query_row(
+                "SELECT bw_item_id FROM wallets WHERE name = ?1",
+                [&wallet.name],
+                |row| row.get(0),
+            )
+            .ok()
+            .flatten();
+
+        match existing_id {
+            Some(id) if !id.is_empty() => {
+                println!("  {} {}", "↻".yellow(), wallet.name);
+                update_count += 1;
+            }
+            _ => {
+                println!("  {} {}", "+".green(), wallet.name);
+                new_count += 1;
+            }
+        }
+    }
+
+    println!();
+    println!(
+        "Would push: {} new, {} updated",
+        new_count, update_count
+    );
+    Ok(())
+}
+
+fn preview_pull(session: &str) -> Result<(), String> {
+    println!("{}", "Pull preview:".bold());
+    println!();
+
+    bw::sync_vault(session).ok();
+    let folders = bw::list_folders(session, "Wallets/").unwrap_or_default();
+    let mut total = 0;
+    let mut skipped = 0;
+
+    for folder in &folders {
+        if folder.name == "Wallets/Contacts" {
+            continue;
+        }
+        let items = bw::list_items(session, &folder.id).unwrap_or_default();
+        for item in items {
+            let is_wlt = item
+                .notes
+                .as_deref()
+                .map(|n| n.starts_with("⚠ MANAGED BY wlt"))
+                .unwrap_or(false);
+            if !is_wlt {
+                skipped += 1;
+                continue;
+            }
+            println!("  {} {} {}", "↓".cyan(), folder.name.dimmed(), item.name);
+            total += 1;
+        }
+    }
+
+    println!();
+    println!(
+        "Would pull: {} wallets ({} non-wlt items skipped)",
+        total, skipped
+    );
+    println!(
+        "{}",
+        "  Note: --pull WIPES the local cache and rebuilds from Bitwarden.".yellow()
+    );
+    Ok(())
+}
+
+fn preview_delete(session: &str) -> Result<(), String> {
+    println!();
+    println!("{}", "Delete preview:".bold());
+    println!();
+
+    let conn = crate::util::db()?;
+    let mut stmt = conn
+        .prepare("SELECT name FROM wallets")
+        .map_err(|e| format!("Query error: {}", e))?;
+    let local_names: std::collections::HashSet<String> = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| format!("Query error: {}", e))?
+        .filter_map(|r| r.ok())
+        .collect();
+
+    let folders = bw::list_folders(session, "Wallets/").unwrap_or_default();
+    let mut orphans = 0;
+    for folder in &folders {
+        if folder.name == "Wallets/Contacts" {
+            continue;
+        }
+        let items = bw::list_items(session, &folder.id).unwrap_or_default();
+        for item in items {
+            let is_wlt = item
+                .notes
+                .as_deref()
+                .map(|n| n.starts_with("⚠ MANAGED BY wlt"))
+                .unwrap_or(false);
+            if !is_wlt || local_names.contains(&item.name) {
+                continue;
+            }
+            println!("  {} {} {}", "✗".red(), folder.name.dimmed(), item.name.cyan());
+            orphans += 1;
+        }
+    }
+
+    if orphans == 0 {
+        println!("  (no orphans)");
+    }
+    println!();
+    println!("Would delete (move to trash): {} item(s)", orphans);
     Ok(())
 }
 
@@ -64,7 +312,7 @@ fn push_to_bitwarden(session: &str) -> Result<(), String> {
     println!("{}", "Push: local → Bitwarden".bold());
     println!();
 
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
     let wallets = load_all_wallets(&conn)?;
 
     if wallets.is_empty() {
@@ -183,7 +431,7 @@ fn delete_orphaned_bitwarden_items(session: &str) -> Result<(), String> {
     println!("{}", "Delete propagation: Bitwarden → trash".bold());
     println!();
 
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     // Build the set of names that exist locally
     let mut stmt = conn
@@ -295,7 +543,7 @@ fn pull_from_bitwarden(session: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     // Wipe existing wallet data — Bitwarden is authoritative on pull
     conn.execute_batch(
@@ -385,16 +633,16 @@ fn insert_wallet(
         )",
         rusqlite::params![
             name,
-            tier_to_str(&p.tier),
-            wallet_type_to_str(&p.wallet_type),
-            chain_family_to_str(&p.chain_family),
+            p.tier.to_string(),
+            p.wallet_type.to_string(),
+            p.chain_family.to_string(),
             p.chains_deployed.join(","),
             p.chains_planned.join(","),
             address,
             owner,
-            status_to_str(&p.status),
-            origin_to_str(&p.origin),
-            key_storage_to_str(&p.key_storage),
+            p.status.to_string(),
+            p.origin.to_string(),
+            p.key_storage.to_string(),
             p.threshold,
             created,
             p.last_audit.map(|d: NaiveDate| d.to_string()),
@@ -500,16 +748,16 @@ fn load_wallet(conn: &Connection, name: &str) -> Result<Wallet, String> {
                 let last_audit_str: Option<String> = row.get(13)?;
                 Ok(Wallet {
                     name: row.get(0)?,
-                    tier: parse_tier(&row.get::<_, String>(1)?),
-                    wallet_type: parse_wallet_type(&row.get::<_, String>(2)?),
-                    chain_family: parse_chain_family(&row.get::<_, String>(3)?),
+                    tier: row.get::<_, String>(1)?.parse().unwrap_or(Tier::Hot),
+                    wallet_type: row.get::<_, String>(2)?.parse().unwrap_or(WalletType::Eoa),
+                    chain_family: row.get::<_, String>(3)?.parse().unwrap_or(ChainFamily::Evm),
                     chains_deployed: split_csv(&chains_deployed),
                     chains_planned: split_csv(&chains_planned),
                     address: row.get(6)?,
                     owner: row.get(7)?,
-                    status: parse_status(&row.get::<_, String>(8)?),
-                    origin: parse_origin(&row.get::<_, String>(9)?),
-                    key_storage: parse_key_storage(&row.get::<_, String>(10)?),
+                    status: row.get::<_, String>(8)?.parse().unwrap_or(Status::Active),
+                    origin: row.get::<_, String>(9)?.parse().unwrap_or(Origin::Created),
+                    key_storage: row.get::<_, String>(10)?.parse().unwrap_or(KeyStorage::None),
                     threshold: row.get(11)?,
                     signers: Vec::new(),
                     identities: Vec::new(),
@@ -608,108 +856,6 @@ fn split_csv(s: &str) -> Vec<String> {
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
         .collect()
-}
-
-fn parse_tier(s: &str) -> Tier {
-    match s {
-        "vault" => Tier::Vault,
-        "warm" => Tier::Warm,
-        "burner" => Tier::Burner,
-        _ => Tier::Hot,
-    }
-}
-
-fn parse_wallet_type(s: &str) -> WalletType {
-    match s {
-        "safe" => WalletType::Safe,
-        "squads" => WalletType::Squads,
-        _ => WalletType::Eoa,
-    }
-}
-
-fn parse_chain_family(s: &str) -> ChainFamily {
-    match s {
-        "solana" => ChainFamily::Solana,
-        "bitcoin" => ChainFamily::Bitcoin,
-        _ => ChainFamily::Evm,
-    }
-}
-
-fn parse_status(s: &str) -> Status {
-    match s {
-        "compromised" => Status::Compromised,
-        "retired" => Status::Retired,
-        "winding-down" | "windingdown" => Status::WindingDown,
-        _ => Status::Active,
-    }
-}
-
-fn parse_origin(s: &str) -> Origin {
-    match s {
-        "imported" => Origin::Imported,
-        _ => Origin::Created,
-    }
-}
-
-fn parse_key_storage(s: &str) -> KeyStorage {
-    match s {
-        "bitwarden" => KeyStorage::Bitwarden,
-        "software" => KeyStorage::Software,
-        "device" => KeyStorage::Device,
-        "seed-only" | "seedonly" => KeyStorage::SeedOnly,
-        _ => KeyStorage::None,
-    }
-}
-
-fn tier_to_str(t: &Tier) -> &'static str {
-    match t {
-        Tier::Vault => "vault",
-        Tier::Warm => "warm",
-        Tier::Hot => "hot",
-        Tier::Burner => "burner",
-    }
-}
-
-fn wallet_type_to_str(t: &WalletType) -> &'static str {
-    match t {
-        WalletType::Eoa => "eoa",
-        WalletType::Safe => "safe",
-        WalletType::Squads => "squads",
-    }
-}
-
-fn chain_family_to_str(c: &ChainFamily) -> &'static str {
-    match c {
-        ChainFamily::Evm => "evm",
-        ChainFamily::Solana => "solana",
-        ChainFamily::Bitcoin => "bitcoin",
-    }
-}
-
-fn status_to_str(s: &Status) -> &'static str {
-    match s {
-        Status::Active => "active",
-        Status::Compromised => "compromised",
-        Status::Retired => "retired",
-        Status::WindingDown => "winding-down",
-    }
-}
-
-fn origin_to_str(o: &Origin) -> &'static str {
-    match o {
-        Origin::Created => "created",
-        Origin::Imported => "imported",
-    }
-}
-
-fn key_storage_to_str(k: &KeyStorage) -> &'static str {
-    match k {
-        KeyStorage::Bitwarden => "bitwarden",
-        KeyStorage::Software => "software",
-        KeyStorage::Device => "device",
-        KeyStorage::SeedOnly => "seed-only",
-        KeyStorage::None => "none",
-    }
 }
 
 /// Best-effort exclusive lock for `wlt sync`. Created at data_dir/sync.lock

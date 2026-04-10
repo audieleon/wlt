@@ -10,7 +10,6 @@
 use colored::Colorize;
 
 use crate::chain::registry;
-use crate::store::local;
 
 pub fn run(
     name: &str,
@@ -19,7 +18,7 @@ pub fn run(
     approvals: bool,
     chain: Option<String>,
 ) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     let row: (String, String, String) = conn
         .query_row(
@@ -27,7 +26,7 @@ pub fn run(
             [name],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
-        .map_err(|_| format!("Wallet '{}' not found.", name))?;
+        .map_err(|_| crate::util::wallet_not_found(&conn, name))?;
 
     let (address, wallet_type, chain_family) = row;
 

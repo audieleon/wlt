@@ -6,7 +6,6 @@
 use chrono::Local;
 use colored::Colorize;
 
-use crate::store::local;
 
 pub fn add(name: &str, tag: &str) -> Result<(), String> {
     let tag = tag.trim();
@@ -17,7 +16,7 @@ pub fn add(name: &str, tag: &str) -> Result<(), String> {
         return Err("Tags cannot contain commas.".to_string());
     }
 
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     let current: String = conn
         .query_row(
@@ -25,7 +24,7 @@ pub fn add(name: &str, tag: &str) -> Result<(), String> {
             [name],
             |row| row.get(0),
         )
-        .map_err(|_| format!("Wallet '{}' not found.", name))?;
+        .map_err(|_| crate::util::wallet_not_found(&conn, name))?;
 
     let mut tags: Vec<String> = split_tags(&current);
     if tags.iter().any(|t| t == tag) {
@@ -48,7 +47,7 @@ pub fn add(name: &str, tag: &str) -> Result<(), String> {
 
 pub fn remove(name: &str, tag: &str) -> Result<(), String> {
     let tag = tag.trim();
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     let current: String = conn
         .query_row(
@@ -56,7 +55,7 @@ pub fn remove(name: &str, tag: &str) -> Result<(), String> {
             [name],
             |row| row.get(0),
         )
-        .map_err(|_| format!("Wallet '{}' not found.", name))?;
+        .map_err(|_| crate::util::wallet_not_found(&conn, name))?;
 
     let mut tags: Vec<String> = split_tags(&current);
     let before_len = tags.len();

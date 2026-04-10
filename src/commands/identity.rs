@@ -4,7 +4,6 @@
 use chrono::{Local, NaiveDate};
 use colored::Colorize;
 
-use crate::store::local;
 
 pub fn add(
     wallet: &str,
@@ -12,7 +11,7 @@ pub fn add(
     value: &str,
     expires: Option<String>,
 ) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     // Verify wallet exists
     let exists: bool = conn
@@ -24,7 +23,7 @@ pub fn add(
         .map(|c| c > 0)
         .unwrap_or(false);
     if !exists {
-        return Err(format!("Wallet '{}' not found.", wallet));
+        return Err(crate::util::wallet_not_found(&conn, wallet));
     }
 
     // Validate expiry date if provided
@@ -73,13 +72,12 @@ pub fn add(
         identity_type.cyan(),
         value
     );
-    println!();
-    println!("{}", "Run `wlt sync` to push to Bitwarden.".dimmed());
+    crate::util::print_sync_hint();
     Ok(())
 }
 
 pub fn remove(wallet: &str, identity_type: &str) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     let rows = conn
         .execute(
@@ -98,13 +96,12 @@ pub fn remove(wallet: &str, identity_type: &str) -> Result<(), String> {
         wallet.bold(),
         identity_type.dimmed()
     );
-    println!();
-    println!("{}", "Run `wlt sync` to push to Bitwarden.".dimmed());
+    crate::util::print_sync_hint();
     Ok(())
 }
 
 pub fn list() -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     let mut stmt = conn
         .prepare(

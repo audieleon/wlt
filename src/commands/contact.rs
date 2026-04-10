@@ -4,10 +4,9 @@
 use chrono::Local;
 use colored::Colorize;
 
-use crate::store::local;
 
 pub fn add(name: &str, address: &str, label: Option<String>) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     if address.is_empty() {
         return Err("Address is required.".to_string());
@@ -56,7 +55,7 @@ pub fn add(name: &str, address: &str, label: Option<String>) -> Result<(), Strin
 }
 
 pub fn remove(name: &str) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     let rows = conn
         .execute("DELETE FROM contacts WHERE name = ?1", [name])
@@ -70,7 +69,7 @@ pub fn remove(name: &str) -> Result<(), String> {
 }
 
 pub fn list() -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     let mut stmt = conn
         .prepare(

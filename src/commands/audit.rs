@@ -16,7 +16,6 @@
 use chrono::{Local, NaiveDate};
 use colored::Colorize;
 
-use crate::store::local;
 
 #[derive(Debug)]
 enum Severity {
@@ -32,7 +31,7 @@ struct Finding {
 }
 
 pub fn run(verbose: bool, brief: bool) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     let mut findings: Vec<Finding> = Vec::new();
     let today = Local::now().date_naive();

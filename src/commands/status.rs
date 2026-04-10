@@ -6,7 +6,6 @@
 use chrono::Local;
 use colored::Colorize;
 
-use crate::store::local;
 
 pub fn compromise(name: &str) -> Result<(), String> {
     transition(name, "compromised", "Marked compromised", &["✗", "COMPROMISED"])
@@ -26,7 +25,7 @@ fn transition(
     journal_text: &str,
     display: &[&str],
 ) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     // Look up current status
     let current: String = conn
@@ -35,7 +34,7 @@ fn transition(
             [name],
             |row| row.get(0),
         )
-        .map_err(|_| format!("Wallet '{}' not found.", name))?;
+        .map_err(|_| crate::util::wallet_not_found(&conn, name))?;
 
     if current == new_status {
         return Err(format!("Wallet '{}' is already {}.", name, new_status));
@@ -70,8 +69,7 @@ fn transition(
     println!();
     println!("  {}  →  {}", name.bold(), banner);
     println!("  {} | {}", today.dimmed(), journal_text);
-    println!();
-    println!("{}", "Run `wlt sync` to push to Bitwarden.".dimmed());
+    crate::util::print_sync_hint();
 
     Ok(())
 }

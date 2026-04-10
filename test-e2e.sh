@@ -20,7 +20,11 @@ fail() { FAIL=$((FAIL+1)); FAILS+=("$1"); printf "  ✗ %s\n" "$1"; }
 section() { printf "\n\033[1m== %s ==\033[0m\n" "$1"; }
 
 reset_state() {
-  rm -f "$DATA_DIR/wallets.db" "$DATA_DIR/rpc.toml" "$DATA_DIR/config.toml"
+  # WAL mode creates -shm/-wal companion files; remove them too or
+  # SQLite gets confused on the next open with a stale WAL header.
+  rm -f "$DATA_DIR/wallets.db" "$DATA_DIR/wallets.db-shm" "$DATA_DIR/wallets.db-wal"
+  rm -f "$DATA_DIR/rpc.toml" "$DATA_DIR/config.toml"
+  rm -f "$DATA_DIR/sync.lock"
 }
 
 # Run a command and assert it succeeds.
@@ -150,7 +154,7 @@ must_fail "double compromise rejected" $WLT compromise test-safe
 
 # ─── wlt update ────────────────────────────────────────────────────
 section "wlt update"
-must         "update tier"               $WLT update test-eth --tier vault
+must         "update tier"               $WLT update test-eth --tier vault --yes
 must_contain "show reflects new tier"    "vault" $WLT show test-eth
 must         "update owner"              $WLT update test-eth --owner w3
 must_contain "show reflects new owner"   "w3" $WLT show test-eth

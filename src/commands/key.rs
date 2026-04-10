@@ -20,7 +20,6 @@ use zeroize::Zeroize;
 use crate::chain::evm;
 use crate::model::*;
 use crate::prompt;
-use crate::store::local;
 
 pub fn import() -> Result<(), String> {
     println!("{}", "wlt key import".bold());
@@ -56,7 +55,7 @@ pub fn import() -> Result<(), String> {
     let name = prompt::ask_required("Name");
 
     // Check duplicate
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
     let exists: bool = conn
         .query_row(
             "SELECT COUNT(*) FROM wallets WHERE name = ?1",
@@ -74,15 +73,17 @@ pub fn import() -> Result<(), String> {
         return Err(format!("Wallet '{}' already exists.", name));
     }
 
-    // Address collision check across existing wallets
-    let addr_collision: Option<String> = conn
+    // Address collision check across existing wallets. SQLite's LOWER()
+    // gives us case-insensitive comparison matching what `addresses_match`
+    // does in the verification path below — same semantics in two places.
+    let existing_with_same_address: Option<String> = conn
         .query_row(
             "SELECT name FROM wallets WHERE LOWER(address) = LOWER(?1)",
             [&address],
             |row| row.get::<_, String>(0),
         )
         .ok();
-    if let Some(existing) = addr_collision {
+    if let Some(existing) = existing_with_same_address {
         private_key.zeroize();
         if let Some(ref mut m) = mnemonic {
             m.zeroize();
@@ -123,8 +124,8 @@ pub fn import() -> Result<(), String> {
     let wallet_name = name.clone();
     let wallet_addr = address.clone();
     let wallet_owner = owner.clone();
-    let tier_str = tier_str(&tier);
-    let key_str = key_storage_str(&key_storage);
+    let tier_str = tier.to_string();
+    let key_str = key_storage.to_string();
 
     conn.execute(
         "INSERT INTO wallets (
@@ -181,8 +182,7 @@ pub fn import() -> Result<(), String> {
 
     println!();
     println!("{} {} imported", "✓".green().bold(), name.bold());
-    println!();
-    println!("{}", "Run `wlt sync` to push to Bitwarden.".dimmed());
+    crate::util::print_sync_hint();
 
     Ok(())
 }
@@ -260,32 +260,13 @@ fn prompt_tier() -> Tier {
     }
 }
 
-fn tier_str(t: &Tier) -> &'static str {
-    match t {
-        Tier::Vault => "vault",
-        Tier::Warm => "warm",
-        Tier::Hot => "hot",
-        Tier::Burner => "burner",
-    }
-}
-
-fn key_storage_str(k: &KeyStorage) -> &'static str {
-    match k {
-        KeyStorage::Bitwarden => "bitwarden",
-        KeyStorage::Software => "software",
-        KeyStorage::Device => "device",
-        KeyStorage::SeedOnly => "seed-only",
-        KeyStorage::None => "none",
-    }
-}
-
 // ── store / check ───────────────────────────────────────────────────
 
 /// `wlt key store <name>` — set or replace the key_storage for a tracked
 /// wallet to "bitwarden", optionally accepting the key from stdin and
 /// staging it for the next sync push.
 pub fn store(name: &str) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     let address: String = conn
         .query_row(
@@ -293,7 +274,7 @@ pub fn store(name: &str) -> Result<(), String> {
             [name],
             |row| row.get(0),
         )
-        .map_err(|_| format!("Wallet '{}' not found.", name))?;
+        .map_err(|_| crate::util::wallet_not_found(&conn, name))?;
 
     println!("{}", "wlt key store".bold());
     println!();
@@ -308,9 +289,18 @@ pub fn store(name: &str) -> Result<(), String> {
         "{}",
         "If you paste a key now, it will be verified against the address.".dimmed()
     );
+    println!();
     println!(
         "{}",
-        "Otherwise, just set the storage flag (you stage the key separately).".dimmed()
+        "  ⚠ The key is NOT persisted to Bitwarden until you run `wlt sync --push`.".yellow()
+    );
+    println!(
+        "{}",
+        "  Until then, the only place the verification ran is in this process's memory.".dimmed()
+    );
+    println!(
+        "{}",
+        "  After confirming below, immediately run `wlt sync --push` to persist.".dimmed()
     );
     println!();
 
@@ -369,15 +359,14 @@ pub fn store(name: &str) -> Result<(), String> {
 
     println!();
     println!("{} {} marked for Bitwarden key storage", "✓".green(), name.bold());
-    println!();
-    println!("{}", "Run `wlt sync` to push to Bitwarden.".dimmed());
+    crate::util::print_sync_hint();
     Ok(())
 }
 
 /// `wlt key check [name]` — show key storage status for one wallet or all.
 pub fn check(name: Option<String>) -> Result<(), String> {
     use colored::Colorize;
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     let query = match &name {
         Some(_) => "SELECT name, address, tier, status, key_storage, seed_ref FROM wallets WHERE name = ?1",

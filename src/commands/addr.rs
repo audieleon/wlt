@@ -11,10 +11,9 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use crate::store::local;
 
 pub fn run(name: &str, copy: bool) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     let address: String = conn
         .query_row(
@@ -22,7 +21,7 @@ pub fn run(name: &str, copy: bool) -> Result<(), String> {
             [name],
             |row| row.get(0),
         )
-        .map_err(|_| format!("Wallet '{}' not found.", name))?;
+        .map_err(|_| crate::util::wallet_not_found(&conn, name))?;
 
     if copy {
         copy_to_clipboard(&address)?;

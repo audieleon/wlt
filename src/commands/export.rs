@@ -8,7 +8,6 @@
 //!
 //! Output goes to stdout. Pipe to a file: `wlt export csv > wallets.csv`
 
-use crate::store::local;
 
 pub fn run(format: &str, full: bool) -> Result<(), String> {
     match format {
@@ -18,7 +17,7 @@ pub fn run(format: &str, full: bool) -> Result<(), String> {
 }
 
 fn export_csv(full: bool) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     // Wallets header
     println!("name,owner,tier,wallet_type,chain_family,address,status,origin,key_storage,threshold,seed_ref,env_var,tags,created,last_audit");

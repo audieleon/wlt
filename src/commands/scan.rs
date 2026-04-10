@@ -26,8 +26,9 @@ pub fn run(
     name: Option<String>,
     chain_filter: Option<String>,
     deep: bool,
+    yes: bool,
 ) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     // Resolve target wallets
     let wallets = load_target_wallets(&conn, name.as_deref())?;
@@ -55,6 +56,34 @@ pub fn run(
     };
 
     let mode = if deep { "deep" } else { "quick" };
+    let total_calls = scannable.len() * chains.len();
+
+    // Warn before a wide scan that could hit Alchemy quotas. The
+    // threshold is generous (50 RPC calls) — beyond that, ask for
+    // confirmation unless --yes was passed or a specific wallet/chain
+    // was named.
+    if total_calls > 50 && !yes && name.is_none() && chain_filter.is_none() {
+        use std::io::{self, Write};
+        println!(
+            "{} About to scan {} (wallet × chain) combinations.",
+            "⚠".yellow(),
+            total_calls
+        );
+        println!(
+            "{}",
+            "  This may consume Alchemy quota or hit public RPC rate limits.".dimmed()
+        );
+        print!("Proceed? (y/N): ");
+        io::stdout().flush().ok();
+        let mut input = String::new();
+        io::stdin()
+            .read_line(&mut input)
+            .map_err(|e| format!("Failed to read input: {}", e))?;
+        if !matches!(input.trim().to_lowercase().as_str(), "y" | "yes") {
+            return Err("Scan cancelled.".to_string());
+        }
+    }
+
     println!(
         "{} {} wallet{}, {} chain{} ({})",
         "Scanning".bold(),
@@ -71,7 +100,7 @@ pub fn run(
     let mut total_errors = 0;
 
     for w in &scannable {
-        let family = parse_family(&w.chain_family);
+        let family: ChainFamily = w.chain_family.parse().unwrap_or(ChainFamily::Evm);
         let mut chains_for_wallet: Vec<&Chain> = chains
             .iter()
             .copied()
@@ -426,10 +455,3 @@ fn row_to_target(row: &rusqlite::Row) -> rusqlite::Result<TargetWallet> {
     })
 }
 
-fn parse_family(s: &str) -> ChainFamily {
-    match s {
-        "solana" => ChainFamily::Solana,
-        "bitcoin" => ChainFamily::Bitcoin,
-        _ => ChainFamily::Evm,
-    }
-}

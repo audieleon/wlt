@@ -7,10 +7,9 @@
 
 use colored::Colorize;
 
-use crate::store::local;
 
 pub fn run() -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     println!();
     println!("{}", "═══ EMERGENCY RUNBOOK ═══".red().bold());

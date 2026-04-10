@@ -209,6 +209,15 @@ pub fn delete_item(session: &str, id: &str) -> Result<(), String> {
 
 /// Run a `bw` command with the session key and return stdout.
 fn bw_cmd(session: &str, args: &[&str]) -> Result<String, String> {
+    // Reject sessions containing null bytes — POSIX env vars can't
+    // contain `\0` and Command::env() will error confusingly. A null
+    // byte in BW_SESSION would only happen via tampering, but the
+    // explicit check produces a better error message and protects
+    // against subprocess implementation quirks.
+    if session.contains('\0') {
+        return Err("BW_SESSION contains a null byte; refusing to invoke bw".to_string());
+    }
+
     let output = Command::new("bw")
         .args(args)
         .env("BW_SESSION", session)

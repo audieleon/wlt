@@ -9,10 +9,9 @@ use zeroize::Zeroize;
 use crate::chain::evm;
 use crate::model::{KeyStorage, Tier};
 use crate::prompt;
-use crate::store::local;
 
 pub fn run(name: &str) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     // Load the existing wallet's full metadata so we can carry it over
     let row: (String, String, String, String, String, Option<String>, String) = conn
@@ -32,7 +31,7 @@ pub fn run(name: &str) -> Result<(), String> {
                 ))
             },
         )
-        .map_err(|_| format!("Wallet '{}' not found.", name))?;
+        .map_err(|_| crate::util::wallet_not_found(&conn, name))?;
 
     let (old_name, owner, tier, chain_family, _key_storage, env_var, tags) = row;
 
@@ -68,7 +67,7 @@ pub fn run(name: &str) -> Result<(), String> {
     }
 
     // Generate fresh key based on whether the old one was a burner
-    let tier_enum = parse_tier(&tier);
+    let tier_enum: Tier = tier.parse().unwrap_or(Tier::Hot);
     let is_burner = matches!(tier_enum, Tier::Burner);
 
     let (address, mut private_key, mut mnemonic) = if is_burner {
@@ -91,7 +90,7 @@ pub fn run(name: &str) -> Result<(), String> {
     println!();
 
     // Display key/seed appropriately
-    let key_storage = if is_burner {
+    let (key_storage, new_seed_ref) = if is_burner {
         if let Some(ref env) = env_var {
             println!("  {}={}", env, private_key);
             println!();
@@ -100,18 +99,29 @@ pub fn run(name: &str) -> Result<(), String> {
                 "⚠ Copy your .env line now. The key will not be shown again.".yellow().bold()
             );
         }
-        KeyStorage::Bitwarden
+        (KeyStorage::Bitwarden, None)
     } else {
         if let Some(ref m) = mnemonic {
             prompt::display_mnemonic_once(m);
         }
         prompt::display_key_once(&private_key);
         let disposition = prompt::ask_key_disposition();
-        match disposition {
+        let storage = match disposition {
             prompt::KeyDisposition::Software => KeyStorage::Software,
             prompt::KeyDisposition::Physical => KeyStorage::SeedOnly,
             prompt::KeyDisposition::Bitwarden => KeyStorage::Bitwarden,
-        }
+        };
+        // Prompt for a fresh seed_ref since the new wallet has a new
+        // mnemonic. The replacement wallet's backup location is almost
+        // certainly different from the old one (you wouldn't keep two
+        // different keys on the same metal plate).
+        let seed_ref_input = prompt::ask("Where did you store the seed phrase? (optional)", None);
+        let seed_ref = if seed_ref_input.is_empty() {
+            None
+        } else {
+            Some(seed_ref_input)
+        };
+        (storage, seed_ref)
     };
 
     // Wipe secrets
@@ -131,15 +141,16 @@ pub fn run(name: &str) -> Result<(), String> {
             created, last_audit, seed_ref, env_var, accept_risk, tags, updated_at
         ) VALUES (
             ?1, ?2, 'eoa', 'evm', '', '', ?3, ?4, 'active', 'created', ?5, NULL,
-            ?6, ?6, NULL, ?7, NULL, ?8, ?9
+            ?6, ?6, ?7, ?8, NULL, ?9, ?10
         )",
         rusqlite::params![
             new_name,
             tier,
             address,
             owner,
-            key_storage_str(&key_storage),
+            key_storage.to_string(),
             today,
+            new_seed_ref,
             env_var,
             tags, // carry tags forward to the replacement
             now,
@@ -194,8 +205,7 @@ pub fn run(name: &str) -> Result<(), String> {
         new_name.bold(),
         old_name.dimmed()
     );
-    println!();
-    println!("{}", "Run `wlt sync` to push to Bitwarden.".dimmed());
+    crate::util::print_sync_hint();
 
     Ok(())
 }
@@ -238,21 +248,3 @@ mod tests {
     }
 }
 
-fn parse_tier(s: &str) -> Tier {
-    match s {
-        "vault" => Tier::Vault,
-        "warm" => Tier::Warm,
-        "burner" => Tier::Burner,
-        _ => Tier::Hot,
-    }
-}
-
-fn key_storage_str(k: &KeyStorage) -> &'static str {
-    match k {
-        KeyStorage::Bitwarden => "bitwarden",
-        KeyStorage::Software => "software",
-        KeyStorage::Device => "device",
-        KeyStorage::SeedOnly => "seed-only",
-        KeyStorage::None => "none",
-    }
-}

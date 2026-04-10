@@ -19,14 +19,12 @@ const HEADER: &str = "⚠ MANAGED BY wlt — do not edit manually. Use `wlt upda
 pub fn to_bitwarden_notes(wallet: &Wallet) -> String {
     let mut lines = vec![HEADER.to_string(), String::new()];
 
-    // [wallet] section
+    // [wallet] section. All enum fields use Display for serialization;
+    // see model.rs for the implementations.
     lines.push("[wallet]".to_string());
-    lines.push(format!("tier = {}", tier_str(&wallet.tier)));
-    lines.push(format!("type = {}", type_str(&wallet.wallet_type)));
-    lines.push(format!(
-        "chain_family = {}",
-        chain_family_str(&wallet.chain_family)
-    ));
+    lines.push(format!("tier = {}", wallet.tier));
+    lines.push(format!("type = {}", wallet.wallet_type));
+    lines.push(format!("chain_family = {}", wallet.chain_family));
     if !wallet.chains_deployed.is_empty() {
         lines.push(format!(
             "chains_deployed = {}",
@@ -40,12 +38,9 @@ pub fn to_bitwarden_notes(wallet: &Wallet) -> String {
         ));
     }
     lines.push(format!("owner = {}", wallet.owner));
-    lines.push(format!("status = {}", status_str(&wallet.status)));
-    lines.push(format!("origin = {}", origin_str(&wallet.origin)));
-    lines.push(format!(
-        "key_storage = {}",
-        key_storage_str(&wallet.key_storage)
-    ));
+    lines.push(format!("status = {}", wallet.status));
+    lines.push(format!("origin = {}", wallet.origin));
+    lines.push(format!("key_storage = {}", wallet.key_storage));
     lines.push(format!("created = {}", wallet.created));
     if let Some(ref audit) = wallet.last_audit {
         lines.push(format!("last_audit = {}", audit));
@@ -185,9 +180,21 @@ fn parse_wallet_field(wallet: &mut PartialWallet, line: &str) {
     let value = value.trim();
 
     match key {
-        "tier" => wallet.tier = parse_tier(value),
-        "type" => wallet.wallet_type = parse_type(value),
-        "chain_family" => wallet.chain_family = parse_chain_family(value),
+        "tier" => {
+            if let Ok(t) = value.parse() {
+                wallet.tier = t;
+            }
+        }
+        "type" => {
+            if let Ok(t) = value.parse() {
+                wallet.wallet_type = t;
+            }
+        }
+        "chain_family" => {
+            if let Ok(c) = value.parse() {
+                wallet.chain_family = c;
+            }
+        }
         "chains_deployed" => {
             wallet.chains_deployed = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         }
@@ -195,9 +202,21 @@ fn parse_wallet_field(wallet: &mut PartialWallet, line: &str) {
             wallet.chains_planned = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         }
         "owner" => wallet.owner = value.to_string(),
-        "status" => wallet.status = parse_status(value),
-        "origin" => wallet.origin = parse_origin(value),
-        "key_storage" => wallet.key_storage = parse_key_storage(value),
+        "status" => {
+            if let Ok(s) = value.parse() {
+                wallet.status = s;
+            }
+        }
+        "origin" => {
+            if let Ok(o) = value.parse() {
+                wallet.origin = o;
+            }
+        }
+        "key_storage" => {
+            if let Ok(k) = value.parse() {
+                wallet.key_storage = k;
+            }
+        }
         "created" => wallet.created = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok(),
         "last_audit" => wallet.last_audit = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok(),
         "seed_ref" => wallet.seed_ref = Some(value.to_string()),
@@ -290,116 +309,6 @@ fn parse_journal_entry(line: &str) -> Option<JournalEntry> {
     }
 
     None
-}
-
-// ── String conversion helpers ───────────────────────────────────────
-
-fn tier_str(t: &Tier) -> &'static str {
-    match t {
-        Tier::Vault => "vault",
-        Tier::Warm => "warm",
-        Tier::Hot => "hot",
-        Tier::Burner => "burner",
-    }
-}
-
-fn type_str(t: &WalletType) -> &'static str {
-    match t {
-        WalletType::Eoa => "eoa",
-        WalletType::Safe => "safe",
-        WalletType::Squads => "squads",
-    }
-}
-
-fn chain_family_str(c: &ChainFamily) -> &'static str {
-    match c {
-        ChainFamily::Evm => "evm",
-        ChainFamily::Solana => "solana",
-        ChainFamily::Bitcoin => "bitcoin",
-    }
-}
-
-fn status_str(s: &Status) -> &'static str {
-    match s {
-        Status::Active => "active",
-        Status::Compromised => "compromised",
-        Status::Retired => "retired",
-        Status::WindingDown => "winding-down",
-    }
-}
-
-fn origin_str(o: &Origin) -> &'static str {
-    match o {
-        Origin::Created => "created",
-        Origin::Imported => "imported",
-    }
-}
-
-fn key_storage_str(k: &KeyStorage) -> &'static str {
-    match k {
-        KeyStorage::Bitwarden => "bitwarden",
-        KeyStorage::Software => "software",
-        KeyStorage::Device => "device",
-        KeyStorage::SeedOnly => "seed-only",
-        KeyStorage::None => "none",
-    }
-}
-
-fn parse_tier(s: &str) -> Tier {
-    match s {
-        "vault" => Tier::Vault,
-        "warm" => Tier::Warm,
-        "hot" => Tier::Hot,
-        "burner" => Tier::Burner,
-        _ => Tier::Hot,
-    }
-}
-
-fn parse_type(s: &str) -> WalletType {
-    match s {
-        "eoa" => WalletType::Eoa,
-        "safe" => WalletType::Safe,
-        "squads" => WalletType::Squads,
-        _ => WalletType::Eoa,
-    }
-}
-
-fn parse_chain_family(s: &str) -> ChainFamily {
-    match s {
-        "evm" => ChainFamily::Evm,
-        "solana" => ChainFamily::Solana,
-        "bitcoin" => ChainFamily::Bitcoin,
-        _ => ChainFamily::Evm,
-    }
-}
-
-fn parse_status(s: &str) -> Status {
-    match s {
-        "active" => Status::Active,
-        "compromised" => Status::Compromised,
-        "retired" => Status::Retired,
-        "winding-down" => Status::WindingDown,
-        _ => Status::Active,
-    }
-}
-
-fn parse_origin(s: &str) -> Origin {
-    match s {
-        "created" => Origin::Created,
-        "imported" => Origin::Imported,
-        _ => Origin::Created,
-    }
-}
-
-fn parse_key_storage(s: &str) -> KeyStorage {
-    match s {
-        "bitwarden" => KeyStorage::Bitwarden,
-        "software" => KeyStorage::Software,
-        "device" => KeyStorage::Device,
-        "seed-only" => KeyStorage::SeedOnly,
-        "none" => KeyStorage::None,
-        _ => KeyStorage::None,
-    }
 }
 
 /// Partial wallet data parsed from Bitwarden notes.

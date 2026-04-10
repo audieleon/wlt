@@ -3,10 +3,9 @@
 use chrono::Local;
 use colored::Colorize;
 
-use crate::store::local;
 
 pub fn run(name: &str, text: &str, tx: Option<String>, tx_chain: String) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     // Verify wallet exists
     let exists: bool = conn
@@ -18,7 +17,7 @@ pub fn run(name: &str, text: &str, tx: Option<String>, tx_chain: String) -> Resu
         .map(|c| c > 0)
         .unwrap_or(false);
     if !exists {
-        return Err(format!("Wallet '{}' not found.", name));
+        return Err(crate::util::wallet_not_found(&conn, name));
     }
 
     let today = Local::now().date_naive().to_string();
@@ -36,8 +35,7 @@ pub fn run(name: &str, text: &str, tx: Option<String>, tx_chain: String) -> Resu
     if let Some(hash) = tx {
         println!("  tx: {} ({})", hash.cyan(), tx_chain.dimmed());
     }
-    println!();
-    println!("{}", "Run `wlt sync` to push to Bitwarden.".dimmed());
+    crate::util::print_sync_hint();
 
     Ok(())
 }

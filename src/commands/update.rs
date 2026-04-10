@@ -6,7 +6,6 @@
 use chrono::Local;
 use colored::Colorize;
 
-use crate::store::local;
 
 #[allow(clippy::too_many_arguments)]
 pub fn run(
@@ -18,8 +17,9 @@ pub fn run(
     seed_ref: Option<String>,
     env_var: Option<String>,
     accept_risk: Option<String>,
+    yes: bool,
 ) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     // Verify wallet exists
     let exists: bool = conn
@@ -31,7 +31,7 @@ pub fn run(
         .map(|c| c > 0)
         .unwrap_or(false);
     if !exists {
-        return Err(format!("Wallet '{}' not found.", name));
+        return Err(crate::util::wallet_not_found(&conn, name));
     }
 
     let mut sets: Vec<String> = Vec::new();
@@ -42,6 +42,29 @@ pub fn run(
         // Validate tier
         if !matches!(t.as_str(), "vault" | "warm" | "hot" | "burner") {
             return Err(format!("Unknown tier: {}", t));
+        }
+        // Warn before any tier change — easy to fat-finger and demote
+        // a vault wallet to hot or vice versa. Look up the current tier
+        // and require explicit confirmation if it differs.
+        let current_tier: String = conn
+            .query_row(
+                "SELECT tier FROM wallets WHERE name = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Failed to read current tier: {}", e))?;
+        if current_tier != t && !yes {
+            use std::io::{self, Write};
+            println!("⚠ tier change: {} → {}", current_tier, t);
+            print!("Type the new tier to confirm: ");
+            io::stdout().flush().ok();
+            let mut input = String::new();
+            io::stdin()
+                .read_line(&mut input)
+                .map_err(|e| format!("Failed to read input: {}", e))?;
+            if input.trim() != t {
+                return Err("Tier change cancelled.".to_string());
+            }
         }
         sets.push(format!("tier = ?{}", params.len() + 1));
         params.push(Box::new(t.clone()));
@@ -109,8 +132,7 @@ pub fn run(
     for (k, v) in &changes {
         println!("  {}: {}", k.dimmed(), v);
     }
-    println!();
-    println!("{}", "Run `wlt sync` to push to Bitwarden.".dimmed());
+    crate::util::print_sync_hint();
 
     Ok(())
 }

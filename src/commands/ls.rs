@@ -2,7 +2,6 @@
 
 use comfy_table::{modifiers::UTF8_ROUND_CORNERS, presets::UTF8_FULL, Attribute, Cell, Color, ContentArrangement, Table};
 
-use crate::store::local;
 
 pub fn run(
     tier: Option<String>,
@@ -13,7 +12,7 @@ pub fn run(
     status: Option<String>,
     software: Option<String>,
 ) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     // Build query with optional filters
     let mut conditions = Vec::new();
@@ -32,7 +31,7 @@ pub fn run(
             "(w.chain_family = ?{0} OR w.chains_deployed LIKE '%' || ?{0} || '%' ESCAPE '\\')",
             params.len() + 1
         ));
-        params.push(Box::new(escape_like(c)));
+        params.push(Box::new(crate::util::escape_like(c)));
     }
     if let Some(ref s) = status {
         conditions.push(format!("w.status = ?{}", params.len() + 1));
@@ -43,7 +42,7 @@ pub fn run(
             "w.tags LIKE '%' || ?{} || '%' ESCAPE '\\'",
             params.len() + 1
         ));
-        params.push(Box::new(escape_like(t)));
+        params.push(Box::new(crate::util::escape_like(t)));
     }
     if let Some(ref d) = device {
         conditions.push(format!(
@@ -215,11 +214,4 @@ struct WalletRow {
     key_storage: String,
 }
 
-/// Escape SQL LIKE wildcards (%, _, \) so user input matches literally.
-/// Used with `LIKE '%' || ? || '%' ESCAPE '\\'` clauses.
-pub(crate) fn escape_like(input: &str) -> String {
-    input
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-}
+// escape_like lives in crate::util now

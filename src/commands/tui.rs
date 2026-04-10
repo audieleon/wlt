@@ -27,7 +27,6 @@ use ratatui::{
 };
 use rusqlite::Connection;
 
-use crate::store::local;
 
 // ── Public entry point ─────────────────────────────────────────────
 
@@ -45,7 +44,7 @@ impl Drop for TerminalGuard {
 
 pub fn run() -> Result<(), String> {
     // Load wallets up front
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
     let wallets = load_wallets(&conn)?;
 
     if wallets.is_empty() {
@@ -482,6 +481,8 @@ fn insert_journal_entry(conn: &Connection, wallet: &str, text: &str) -> Result<(
 
 /// Returns true if the tag was newly added, false if it was already present.
 fn add_tag_to_wallet(conn: &Connection, wallet: &str, tag: &str) -> Result<bool, String> {
+    const MAX_TAGS_LEN: usize = 4096;
+
     let current: String = conn
         .query_row(
             "SELECT tags FROM wallets WHERE name = ?1",
@@ -489,6 +490,12 @@ fn add_tag_to_wallet(conn: &Connection, wallet: &str, tag: &str) -> Result<bool,
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
+    if current.len() > MAX_TAGS_LEN {
+        return Err(format!(
+            "tags column for {} exceeds {} bytes — manual cleanup required",
+            wallet, MAX_TAGS_LEN
+        ));
+    }
     let mut tags: Vec<String> = current
         .split(',')
         .map(|t| t.trim().to_string())
@@ -511,18 +518,25 @@ fn add_tag_to_wallet(conn: &Connection, wallet: &str, tag: &str) -> Result<bool,
 fn update_wallet_status(conn: &Connection, wallet: &str, new_status: &str) -> Result<(), String> {
     let now = chrono::Local::now().to_rfc3339();
     let today = chrono::Local::now().date_naive().to_string();
-    conn.execute(
+    let journal_text = format!("Marked {} via TUI", new_status);
+
+    // Wrap UPDATE + INSERT in a transaction so a crash between them
+    // can't leave the wallet in a "status changed but no journal entry"
+    // state. Also ensures FK violations bubble up rather than getting
+    // silently swallowed.
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute(
         "UPDATE wallets SET status = ?1, updated_at = ?2 WHERE name = ?3",
         rusqlite::params![new_status, now, wallet],
     )
     .map_err(|e| e.to_string())?;
-    let journal_text = format!("Marked {} via TUI", new_status);
-    conn.execute(
+    tx.execute(
         "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
          VALUES (?1, ?2, ?3, NULL, NULL)",
         rusqlite::params![wallet, today, journal_text],
     )
-    .ok();
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(())
 }
 

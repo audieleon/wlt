@@ -9,10 +9,9 @@ use std::io::{self, Write};
 
 use colored::Colorize;
 
-use crate::store::local;
 
 pub fn run(name: &str, force: bool) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     // Verify wallet exists and gather info for the confirmation prompt
     let info: Option<(String, String, String, String)> = conn
@@ -31,7 +30,7 @@ pub fn run(name: &str, force: bool) -> Result<(), String> {
         .ok();
 
     let Some((wname, addr, tier, status)) = info else {
-        return Err(format!("Wallet '{}' not found.", name));
+        return Err(crate::util::wallet_not_found(&conn, name));
     };
 
     let journal_count: i64 = conn

@@ -6,10 +6,9 @@ use chrono::Local;
 use colored::Colorize;
 
 use crate::prompt;
-use crate::store::local;
 
 pub fn add(multisig: &str) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     // Verify multisig exists and is the right type
     let wallet_type: String = conn
@@ -18,7 +17,7 @@ pub fn add(multisig: &str) -> Result<(), String> {
             [multisig],
             |row| row.get(0),
         )
-        .map_err(|_| format!("Wallet '{}' not found.", multisig))?;
+        .map_err(|_| crate::util::wallet_not_found(&conn, multisig))?;
 
     if wallet_type == "eoa" {
         return Err(format!(
@@ -57,13 +56,12 @@ pub fn add(multisig: &str) -> Result<(), String> {
 
     println!();
     println!("{} signer {} added to {}", "✓".green(), name.cyan(), multisig.bold());
-    println!();
-    println!("{}", "Run `wlt sync` to push to Bitwarden.".dimmed());
+    crate::util::print_sync_hint();
     Ok(())
 }
 
 pub fn remove(multisig: &str, name: &str) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     let rows = conn
         .execute(
@@ -89,7 +87,7 @@ pub fn update(
     device: Option<String>,
     software: Option<String>,
 ) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     if device.is_none() && software.is_none() {
         return Err("Pass at least one of --device or --software.".to_string());
@@ -140,7 +138,7 @@ pub fn update(
 
 /// `wlt signers <name>` — show the signer map for one multisig.
 pub fn show(multisig: &str) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     // Get the wallet
     let row: (String, String, String, Option<String>) = conn
@@ -149,7 +147,7 @@ pub fn show(multisig: &str) -> Result<(), String> {
             [multisig],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
-        .map_err(|_| format!("Wallet '{}' not found.", multisig))?;
+        .map_err(|_| crate::util::wallet_not_found(&conn, multisig))?;
 
     let (name, wallet_type, address, threshold) = row;
 

@@ -2,11 +2,10 @@
 
 use colored::Colorize;
 
-use crate::store::local;
 use crate::term;
 
 pub fn run(name: &str) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     // Fetch wallet
     let wallet = conn
@@ -39,7 +38,7 @@ pub fn run(name: &str) -> Result<(), String> {
                 })
             },
         )
-        .map_err(|_| format!("Wallet '{}' not found.", name))?;
+        .map_err(|_| crate::util::wallet_not_found(&conn, name))?;
 
     // Fetch signers
     let mut signer_stmt = conn

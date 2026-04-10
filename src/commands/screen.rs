@@ -17,11 +17,10 @@ use rusqlite::Connection;
 
 use crate::chain::registry;
 use crate::model::ChainFamily;
-use crate::store::local;
 use crate::term;
 
 pub fn run(target: &str, ens: bool, open_browser: bool, sanctions: bool) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
 
     let what = classify(&conn, target);
     println!();
@@ -128,12 +127,12 @@ fn screen_wallet(
         .ok();
 
     let Some(w) = wallet else {
-        return Err(format!("Wallet '{}' not found.", name));
+        return Err(crate::util::wallet_not_found(&conn, name));
     };
 
     print_wallet_header(&w);
 
-    let family = parse_family(&w.chain_family);
+    let family: ChainFamily = w.chain_family.parse().unwrap_or(ChainFamily::Evm);
 
     if ens && family == ChainFamily::Evm {
         print_ens_lookup(&w.address);
@@ -506,10 +505,3 @@ fn primary_explorer_url(address: &str, family: ChainFamily) -> String {
     }
 }
 
-fn parse_family(s: &str) -> ChainFamily {
-    match s {
-        "solana" => ChainFamily::Solana,
-        "bitcoin" => ChainFamily::Bitcoin,
-        _ => ChainFamily::Evm,
-    }
-}

@@ -263,7 +263,7 @@ fn save_wallet_to_db(
     _software: Option<&str>,
     _device: Option<&str>,
 ) -> Result<(), String> {
-    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+    let conn = crate::util::db()?;
     let now = Local::now().to_rfc3339();
 
     conn.execute(
