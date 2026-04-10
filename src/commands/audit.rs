@@ -199,6 +199,19 @@ pub fn run(verbose: bool, brief: bool) -> Result<(), String> {
         }
     }
 
+    // Now that we've checked every wallet, bump last_audit on all
+    // active ones. This is what prevents the "stale audit" warning
+    // from firing forever once a wallet hits 90 days. Skip retired
+    // and compromised wallets — they don't need to be re-audited.
+    let today_str = today.to_string();
+    let now_str = Local::now().to_rfc3339();
+    conn.execute(
+        "UPDATE wallets SET last_audit = ?1, updated_at = ?2
+         WHERE status NOT IN ('retired', 'compromised')",
+        rusqlite::params![today_str, now_str],
+    )
+    .ok();
+
     // Filter by severity
     let visible: Vec<&Finding> = findings
         .iter()

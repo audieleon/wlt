@@ -333,19 +333,20 @@ fn prompt_tier() -> Tier {
 
 // ── store / check ───────────────────────────────────────────────────
 
-/// `wlt key store <name>` — set or replace the key_storage for a tracked
-/// wallet to "bitwarden", optionally accepting the key from stdin and
-/// staging it for the next sync push.
+/// `wlt key store <name>` — accept a private key from stdin, verify it
+/// matches the wallet's recorded address, and push it to Bitwarden in
+/// the password field. The key is held in memory only long enough for
+/// the BW push, then zeroized.
+///
+/// This is the recovery path for "I have a wallet tracked in wlt but
+/// I never actually backed up the key to Bitwarden." It requires
+/// `BW_SESSION` to be set so the push happens synchronously.
 pub fn store(name: &str) -> Result<(), String> {
     let conn = crate::util::db()?;
 
-    let address: String = conn
-        .query_row(
-            "SELECT address FROM wallets WHERE name = ?1",
-            [name],
-            |row| row.get(0),
-        )
-        .map_err(|_| crate::util::wallet_not_found(&conn, name))?;
+    // Load the full wallet — we need it for the BW push later
+    let wallet = load_wallet_for_store(&conn, name)?;
+    let address = wallet.address.clone();
 
     println!("{}", "wlt key store".bold());
     println!();
@@ -354,65 +355,71 @@ pub fn store(name: &str) -> Result<(), String> {
     println!();
     println!(
         "{}",
-        "This marks the wallet as having its key in Bitwarden.".dimmed()
+        "Paste a private key to verify and push to Bitwarden. The key is".dimmed()
     );
     println!(
         "{}",
-        "If you paste a key now, it will be verified against the address.".dimmed()
-    );
-    println!();
-    println!(
-        "{}",
-        "  ⚠ The key is NOT persisted to Bitwarden until you run `wlt sync --push`.".yellow()
+        "verified against this wallet's recorded address, then pushed to BW".dimmed()
     );
     println!(
         "{}",
-        "  Until then, the only place the verification ran is in this process's memory.".dimmed()
-    );
-    println!(
-        "{}",
-        "  After confirming below, immediately run `wlt sync --push` to persist.".dimmed()
+        "in the password field of the wallet's item, then zeroized.".dimmed()
     );
     println!();
 
-    let confirm = prompt::ask("Paste key now? (y/N)", Some("n"));
-    let store_key_now = matches!(confirm.to_lowercase().as_str(), "y" | "yes");
-
-    if store_key_now {
-        println!();
-        println!(
-            "{}",
-            "Paste private key (64 hex chars, with or without 0x):".bold()
+    // Fail fast if BW isn't unlocked — better to error here than after
+    // the user has typed their key.
+    if std::env::var("BW_SESSION")
+        .map(|s| s.is_empty())
+        .unwrap_or(true)
+    {
+        return Err(
+            "Storing a key in Bitwarden requires an unlocked vault. \
+             Run: export BW_SESSION=$(bw unlock --raw) and try again."
+                .to_string(),
         );
-        print!("> ");
-        std::io::Write::flush(&mut std::io::stdout()).ok();
-
-        let mut line = String::new();
-        std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut line)
-            .map_err(|e| format!("Failed to read input: {}", e))?;
-        let mut hex_str = line.trim().to_string();
-        line.zeroize();
-
-        // Verify the key derives to the wallet's address. We compare
-        // with case-insensitivity because the recorded address might
-        // be lower-case from an old import while from_private_key
-        // produces an EIP-55 checksummed result. Lower-casing both is
-        // the standard "addresses are equal" check for EVM.
-        let mut keypair = crate::chain::evm::from_private_key(&hex_str)?;
-        if !addresses_match(&keypair.address, &address) {
-            keypair.private_key.zeroize();
-            hex_str.zeroize();
-            return Err(format!(
-                "Key derives to {} but wallet '{}' is at {}. Mismatch.",
-                keypair.address, name, address
-            ));
-        }
-        keypair.private_key.zeroize();
-        hex_str.zeroize();
-        println!("{}", "✓ key matches wallet address".green());
     }
 
-    // Update key_storage and journal
+    println!(
+        "{}",
+        "Paste private key (64 hex chars, with or without 0x):".bold()
+    );
+    print!("> ");
+    std::io::Write::flush(&mut std::io::stdout()).ok();
+
+    let mut line = String::new();
+    let read_result = std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut line);
+    let mut hex_str = line.trim().to_string();
+    line.zeroize();
+    read_result.map_err(|e| format!("Failed to read input: {}", e))?;
+
+    // Verify the key derives to the wallet's address.
+    let keypair_result = crate::chain::evm::from_private_key(&hex_str);
+    hex_str.zeroize();
+    let mut keypair = keypair_result?;
+    if !addresses_match(&keypair.address, &address) {
+        keypair.private_key.zeroize();
+        return Err(format!(
+            "Key derives to {} but wallet '{}' is at {}. Mismatch.",
+            keypair.address, name, address
+        ));
+    }
+    println!("{}", "✓ key matches wallet address".green());
+
+    let private_key = keypair.private_key.clone();
+    keypair.private_key.zeroize();
+
+    // Push the key synchronously. This is the critical fix — the
+    // previous version updated the flag but never persisted the key.
+    let mut wallet_for_push = wallet;
+    wallet_for_push.key_storage = KeyStorage::Bitwarden;
+    let push_result =
+        crate::commands::sync::push_wallet_with_key(&wallet_for_push, private_key.clone());
+    let mut private_key = private_key;
+    private_key.zeroize();
+    push_result.map_err(|e| format!("Failed to push key to Bitwarden: {}", e))?;
+
+    // Now that the key is in BW, update the local flag and journal
     let now = Local::now().to_rfc3339();
     conn.execute(
         "UPDATE wallets SET key_storage = 'bitwarden', updated_at = ?1 WHERE name = ?2",
@@ -424,18 +431,70 @@ pub fn store(name: &str) -> Result<(), String> {
     conn.execute(
         "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
          VALUES (?1, ?2, ?3, NULL, NULL)",
-        rusqlite::params![name, today, "Key staged for Bitwarden storage"],
+        rusqlite::params![name, today, "Key stored in Bitwarden"],
     )
     .ok();
 
     println!();
     println!(
-        "{} {} marked for Bitwarden key storage",
-        "✓".green(),
+        "{} {} key stored in Bitwarden",
+        "✓".green().bold(),
         name.bold()
     );
-    crate::util::print_sync_hint();
     Ok(())
+}
+
+/// Load a Wallet from the local DB by name. Used by `wlt key store`
+/// to construct the BW item shape needed for `push_wallet_with_key`.
+fn load_wallet_for_store(
+    conn: &rusqlite::Connection,
+    name: &str,
+) -> Result<crate::model::Wallet, String> {
+    use crate::model::{ChainFamily, Origin, Status, Tier, Wallet, WalletType};
+
+    conn.query_row(
+        "SELECT name, tier, wallet_type, chain_family, address, owner,
+                status, origin, key_storage, threshold, created
+         FROM wallets WHERE name = ?1",
+        [name],
+        |row| {
+            let created_str: String = row.get(10)?;
+            Ok(Wallet {
+                name: row.get(0)?,
+                tier: row.get::<_, String>(1)?.parse().unwrap_or(Tier::Hot),
+                wallet_type: row
+                    .get::<_, String>(2)?
+                    .parse()
+                    .unwrap_or(WalletType::Eoa),
+                chain_family: row
+                    .get::<_, String>(3)?
+                    .parse()
+                    .unwrap_or(ChainFamily::Evm),
+                chains_deployed: Vec::new(),
+                chains_planned: Vec::new(),
+                address: row.get(4)?,
+                owner: row.get(5)?,
+                status: row.get::<_, String>(6)?.parse().unwrap_or(Status::Active),
+                origin: row.get::<_, String>(7)?.parse().unwrap_or(Origin::Created),
+                key_storage: row
+                    .get::<_, String>(8)?
+                    .parse()
+                    .unwrap_or(crate::model::KeyStorage::None),
+                threshold: row.get(9)?,
+                signers: Vec::new(),
+                identities: Vec::new(),
+                tags: Vec::new(),
+                journal: Vec::new(),
+                created: chrono::NaiveDate::parse_from_str(&created_str, "%Y-%m-%d")
+                    .unwrap_or_else(|_| chrono::Local::now().date_naive()),
+                last_audit: None,
+                seed_ref: None,
+                env_var: None,
+                accept_risk: None,
+            })
+        },
+    )
+    .map_err(|_| crate::util::wallet_not_found(conn, name))
 }
 
 /// `wlt key check [name]` — show key storage status for one wallet or all.

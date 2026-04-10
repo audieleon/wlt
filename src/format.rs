@@ -70,13 +70,25 @@ pub fn to_bitwarden_notes(wallet: &Wallet) -> String {
     }
 
     // [signers] section
+    // [signers] section. Format:
+    //   <name> = <address> | <device> | <software> [| <browser_profile> [| <derivation_path>]]
+    // Browser profile and derivation path are optional. If derivation
+    // path is present without a browser profile, the browser profile
+    // slot is empty (`||`) so positional fields stay aligned.
     if !wallet.signers.is_empty() {
         lines.push(String::new());
         lines.push("[signers]".to_string());
         for s in &wallet.signers {
             let mut parts = vec![s.address.clone(), s.device.clone(), s.software.clone()];
-            if let Some(ref bp) = s.browser_profile {
-                parts.push(bp.clone());
+            // To preserve positional alignment when only derivation_path is set,
+            // emit an empty browser_profile slot.
+            let needs_browser_slot =
+                s.browser_profile.is_some() || s.derivation_path.is_some();
+            if needs_browser_slot {
+                parts.push(s.browser_profile.clone().unwrap_or_default());
+            }
+            if let Some(ref dp) = s.derivation_path {
+                parts.push(dp.clone());
             }
             lines.push(format!("{} = {}", s.name, parts.join(" | ")));
         }
@@ -266,13 +278,22 @@ fn parse_signer(line: &str) -> Option<Signer> {
     if parts.len() < 3 {
         return None;
     }
+    // Empty browser_profile slot maps to None.
+    let browser_profile = parts
+        .get(3)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let derivation_path = parts
+        .get(4)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
     Some(Signer {
         name: name.trim().to_string(),
         address: parts[0].to_string(),
         device: parts[1].to_string(),
         software: parts[2].to_string(),
-        browser_profile: parts.get(3).map(|s| s.to_string()),
-        derivation_path: None,
+        browser_profile,
+        derivation_path,
     })
 }
 
@@ -502,6 +523,73 @@ mod tests {
         );
         assert_eq!(parsed.signers[1].name, "phone-phantom");
         assert!(parsed.signers[1].browser_profile.is_none());
+    }
+
+    #[test]
+    fn roundtrip_signer_derivation_path() {
+        // Verifies that a Ledger signer's derivation path survives a
+        // round-trip through Bitwarden notes serialization.
+        let wallet = Wallet {
+            name: "test-multisig".to_string(),
+            tier: Tier::Vault,
+            wallet_type: WalletType::Safe,
+            chain_family: ChainFamily::Evm,
+            chains_deployed: Vec::new(),
+            chains_planned: Vec::new(),
+            address: "0x1111111111111111111111111111111111111111".to_string(),
+            owner: "personal".to_string(),
+            status: Status::Active,
+            origin: Origin::Created,
+            key_storage: KeyStorage::None,
+            threshold: Some("2-of-3".to_string()),
+            signers: vec![
+                // With both browser_profile and derivation_path
+                Signer {
+                    name: "ledger-acct-2".to_string(),
+                    address: "0xaaaa000000000000000000000000000000000001".to_string(),
+                    device: "ledger-nano-x".to_string(),
+                    software: "ledger-live".to_string(),
+                    browser_profile: None,
+                    derivation_path: Some("m/44'/60'/2'/0/0".to_string()),
+                },
+                // With both fields populated
+                Signer {
+                    name: "mm-vault-profile".to_string(),
+                    address: "0xbbbb000000000000000000000000000000000002".to_string(),
+                    device: "desktop".to_string(),
+                    software: "metamask".to_string(),
+                    browser_profile: Some("vault-only".to_string()),
+                    derivation_path: Some("m/44'/60'/0'/0/0".to_string()),
+                },
+            ],
+            identities: Vec::new(),
+            tags: Vec::new(),
+            journal: Vec::new(),
+            created: NaiveDate::from_ymd_opt(2026, 4, 9).unwrap(),
+            last_audit: None,
+            seed_ref: None,
+            env_var: None,
+            accept_risk: None,
+        };
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+
+        assert_eq!(parsed.signers.len(), 2);
+        assert_eq!(
+            parsed.signers[0].derivation_path.as_deref(),
+            Some("m/44'/60'/2'/0/0"),
+            "derivation_path should round-trip when browser_profile is None"
+        );
+        assert!(parsed.signers[0].browser_profile.is_none());
+        assert_eq!(
+            parsed.signers[1].derivation_path.as_deref(),
+            Some("m/44'/60'/0'/0/0"),
+            "derivation_path should round-trip alongside browser_profile"
+        );
+        assert_eq!(
+            parsed.signers[1].browser_profile.as_deref(),
+            Some("vault-only")
+        );
     }
 
     #[test]
