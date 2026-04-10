@@ -256,17 +256,18 @@ pub fn run(
         accept_risk: None,
     };
 
-    // Save to local DB
-    save_wallet_to_db(&wallet, software.as_deref(), device.as_deref())?;
-
-    // If the key needs to live in Bitwarden, push it NOW with the
-    // private key in the password field, before zeroizing. This is
-    // the critical fix for the bug where burner keys were lost
-    // between create and a future sync that would never have a key
-    // to push.
-    let bw_pushed = if wallet.key_storage == KeyStorage::Bitwarden {
+    // P1 reorder: if the key needs to live in Bitwarden, push it FIRST
+    // (before any local DB write). The BW push is the source of truth;
+    // the local row records that fact afterwards. This ordering means
+    // that if the process is killed (or the local INSERT fails) between
+    // the BW write and the local persistence, BW still has the key and
+    // a `wlt sync --pull` reconciles. The previous order — local first,
+    // then BW — created a window where local had a wallet record but
+    // BW had no key, which is the failure that originally cost a real
+    // burner key.
+    let bw_ids = if wallet.key_storage == KeyStorage::Bitwarden {
         match crate::commands::sync::push_wallet_with_key(&wallet, private_key.clone()) {
-            Ok(()) => true,
+            Ok(ids) => Some(ids),
             Err(e) => {
                 private_key.zeroize();
                 if let Some(ref mut m) = mnemonic {
@@ -276,13 +277,28 @@ pub fn run(
             }
         }
     } else {
-        false
+        None
     };
 
-    // Zeroize secrets now — we're done with them
+    // Zeroize secrets now — they've reached BW (if requested) and we
+    // never touch the raw key again from here on.
     private_key.zeroize();
     if let Some(ref mut m) = mnemonic {
         m.zeroize();
+    }
+
+    // Save to local DB. If this fails AFTER a successful BW push, the
+    // key is safe in BW — print a recovery hint and surface the error.
+    let bw_pushed = bw_ids.is_some();
+    if let Err(e) = save_wallet_to_db(&wallet, software.as_deref(), device.as_deref(), bw_ids.as_ref()) {
+        if let Some((id, _)) = &bw_ids {
+            eprintln!(
+                "warning: Bitwarden item written but local INSERT failed: {}\n\
+                 BW item id: {} — run `wlt sync --pull --force` to reconcile.",
+                e, id
+            );
+        }
+        return Err(e);
     }
 
     println!();
@@ -307,18 +323,28 @@ fn save_wallet_to_db(
     wallet: &Wallet,
     _software: Option<&str>,
     _device: Option<&str>,
+    bw_ids: Option<&(String, String)>,
 ) -> Result<(), String> {
     let conn = crate::util::db()?;
     let now = Local::now().to_rfc3339();
+
+    // If BW already has the item (P1 reorder), bake bw_item_id,
+    // bw_folder_id, and last_pushed_at into the INSERT so the wallet
+    // starts in synced state and dirty tracking doesn't lie about it.
+    let (bw_item_id, bw_folder_id, last_pushed_at) = match bw_ids {
+        Some((id, folder)) => (Some(id.as_str()), Some(folder.as_str()), Some(now.as_str())),
+        None => (None, None, None),
+    };
 
     conn.execute(
         "INSERT INTO wallets (
             name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
             address, owner, status, origin, key_storage, threshold,
-            created, last_audit, seed_ref, env_var, accept_risk, tags, updated_at
+            created, last_audit, seed_ref, env_var, accept_risk, tags, updated_at,
+            bw_item_id, bw_folder_id, last_pushed_at
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-            ?13, ?14, ?15, ?16, ?17, ?18, ?19
+            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
         )",
         rusqlite::params![
             wallet.name,
@@ -346,6 +372,9 @@ fn save_wallet_to_db(
             wallet.accept_risk,
             wallet.tags.join(","),
             now,
+            bw_item_id,
+            bw_folder_id,
+            last_pushed_at,
         ],
     )
     .map_err(|e| format!("Failed to save wallet: {}", e))?;

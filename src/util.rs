@@ -185,6 +185,99 @@ pub fn restrict_file_permissions(path: &std::path::Path) {
     }
 }
 
+// ── Bitwarden session error helpers (P5) ────────────────────────────
+
+/// Standard message instructing the user to re-unlock their vault.
+/// Use this whenever a BW operation fails because the session is gone
+/// so all sites surface the same recovery instructions.
+pub fn session_expired_msg() -> String {
+    "Bitwarden session expired or vault is locked.\n\
+     Run: export BW_SESSION=$(bw unlock --raw) and try the command again."
+        .to_string()
+}
+
+/// Inspect a raw error string from a `bw` subprocess call and, if it
+/// looks like a session/auth failure, replace it with `session_expired_msg`.
+/// Other errors pass through unchanged.
+pub fn map_bw_session_error(err: String) -> String {
+    let lower = err.to_lowercase();
+    if lower.contains("not logged in")
+        || lower.contains("session is invalid")
+        || lower.contains("session key")
+        || lower.contains("vault is locked")
+        || lower.contains("unauthorized")
+        || lower.contains("401")
+    {
+        session_expired_msg()
+    } else {
+        err
+    }
+}
+
+// ── Process write lock (P3) ─────────────────────────────────────────
+
+/// File-based advisory lock held for the duration of any Bitwarden
+/// write operation. Two `wlt` invocations on the same data dir
+/// serialize on this lock so they can't both be writing to BW at the
+/// same time and racing on item creation.
+///
+/// Read-only commands (show, ls, dashboard) do NOT acquire this lock.
+/// SQLite WAL handles their concurrency with writers at the DB layer.
+///
+/// Backed by `fs2::FileExt::try_lock_exclusive` so we get cross-
+/// platform advisory locking without any unsafe code.
+pub struct WriteLock {
+    _file: std::fs::File,
+}
+
+impl WriteLock {
+    /// Acquire the lock, retrying briefly if another wlt holds it.
+    /// Times out after ~10 seconds with a clear error so a hung
+    /// process doesn't wedge the user forever. The lock is released
+    /// automatically when the WriteLock is dropped.
+    pub fn acquire() -> Result<Self, String> {
+        use fs2::FileExt;
+        let lock_path = crate::store::local::data_dir().join("wlt.lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|e| format!("Failed to open lock file: {}", e))?;
+
+        // Non-blocking try with a retry loop so we can surface a clear
+        // error instead of hanging silently.
+        let mut attempts = 0;
+        loop {
+            match file.try_lock_exclusive() {
+                Ok(()) => return Ok(WriteLock { _file: file }),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    attempts += 1;
+                    if attempts >= 100 {
+                        return Err(
+                            "Another wlt process is currently writing to Bitwarden. \
+                             Wait for it to finish and retry, or run `pgrep wlt` to \
+                             investigate a hung process."
+                                .to_string(),
+                        );
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(e) => return Err(format!("Failed to acquire write lock: {}", e)),
+            }
+        }
+    }
+}
+
+impl Drop for WriteLock {
+    fn drop(&mut self) {
+        // Best-effort release. If it fails, closing the file will let
+        // the OS clean up the advisory lock anyway.
+        let _ = fs2::FileExt::unlock(&self._file);
+    }
+}
+
 /// Escape SQL LIKE wildcards (`%`, `_`, `\`) so user input matches literally.
 /// Pair with `LIKE '%' || ? || '%' ESCAPE '\\'` clauses.
 pub fn escape_like(input: &str) -> String {

@@ -78,28 +78,29 @@ pub fn init_db() -> Result<Connection> {
     conn.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS wallets (
-            name            TEXT PRIMARY KEY,
-            tier            TEXT NOT NULL,
-            wallet_type     TEXT NOT NULL,
-            chain_family    TEXT NOT NULL,
-            chains_deployed TEXT NOT NULL DEFAULT '',
-            chains_planned  TEXT NOT NULL DEFAULT '',
-            address         TEXT NOT NULL,
-            owner           TEXT NOT NULL DEFAULT 'personal',
-            status          TEXT NOT NULL DEFAULT 'active',
-            origin          TEXT NOT NULL DEFAULT 'created',
-            key_storage     TEXT NOT NULL DEFAULT 'none',
-            threshold       TEXT,
-            created         TEXT NOT NULL,
-            last_audit      TEXT,
-            seed_ref        TEXT,
-            env_var         TEXT,
-            accept_risk     TEXT,
-            tags            TEXT NOT NULL DEFAULT '',
-            bw_item_id      TEXT,
-            bw_folder_id    TEXT,
-            updated_at      TEXT NOT NULL,
-            last_pushed_at  TEXT
+            name              TEXT PRIMARY KEY,
+            tier              TEXT NOT NULL,
+            wallet_type       TEXT NOT NULL,
+            chain_family      TEXT NOT NULL,
+            chains_deployed   TEXT NOT NULL DEFAULT '',
+            chains_planned    TEXT NOT NULL DEFAULT '',
+            address           TEXT NOT NULL,
+            owner             TEXT NOT NULL DEFAULT 'personal',
+            status            TEXT NOT NULL DEFAULT 'active',
+            origin            TEXT NOT NULL DEFAULT 'created',
+            key_storage       TEXT NOT NULL DEFAULT 'none',
+            threshold         TEXT,
+            created           TEXT NOT NULL,
+            last_audit        TEXT,
+            seed_ref          TEXT,
+            env_var           TEXT,
+            accept_risk       TEXT,
+            tags              TEXT NOT NULL DEFAULT '',
+            bw_item_id        TEXT,
+            bw_folder_id      TEXT,
+            bw_revision_date  TEXT,
+            updated_at        TEXT NOT NULL,
+            last_pushed_at    TEXT
         );
 
         CREATE TABLE IF NOT EXISTS signers (
@@ -133,15 +134,16 @@ pub fn init_db() -> Result<Connection> {
         );
 
         CREATE TABLE IF NOT EXISTS contacts (
-            name            TEXT PRIMARY KEY,
-            address         TEXT NOT NULL,
-            label           TEXT NOT NULL DEFAULT '',
-            chain_family    TEXT NOT NULL DEFAULT 'evm',
-            added           TEXT NOT NULL,
-            tags            TEXT NOT NULL DEFAULT '',
-            bw_item_id      TEXT,
-            updated_at      TEXT NOT NULL DEFAULT '',
-            last_pushed_at  TEXT
+            name              TEXT PRIMARY KEY,
+            address           TEXT NOT NULL,
+            label             TEXT NOT NULL DEFAULT '',
+            chain_family      TEXT NOT NULL DEFAULT 'evm',
+            added             TEXT NOT NULL,
+            tags              TEXT NOT NULL DEFAULT '',
+            bw_item_id        TEXT,
+            bw_revision_date  TEXT,
+            updated_at        TEXT NOT NULL DEFAULT '',
+            last_pushed_at    TEXT
         );
 
         CREATE TABLE IF NOT EXISTS wallet_activity (
@@ -177,7 +179,7 @@ pub fn init_db() -> Result<Connection> {
 
 /// Current schema version. Bump this and add a migration block
 /// in `run_migrations` whenever the schema changes.
-const CURRENT_SCHEMA_VERSION: i64 = 3;
+const CURRENT_SCHEMA_VERSION: i64 = 4;
 
 /// Apply schema migrations from whatever version the DB is on to
 /// `CURRENT_SCHEMA_VERSION`. Each migration is wrapped in a transaction
@@ -266,6 +268,36 @@ fn run_migrations(conn: &Connection) -> Result<()> {
             conn.execute("ALTER TABLE contacts ADD COLUMN last_pushed_at TEXT", [])?;
         }
         conn.execute("INSERT INTO _schema_version (version) VALUES (3)", [])?;
+    }
+
+    if version < 4 {
+        // v4: add bw_revision_date to wallets and contacts. Used by the
+        // compare-and-swap conflict detection on push — when we last
+        // pulled or pushed an item, we record what the server's
+        // revisionDate was. The next push compares against the live
+        // value and aborts if it changed (someone else pushed in the
+        // meantime), unless the user passes --force.
+        let wallets_has: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('wallets') WHERE name = 'bw_revision_date'",
+                [],
+                |row| row.get::<_, i64>(0).map(|c| c > 0),
+            )
+            .unwrap_or(false);
+        if !wallets_has {
+            conn.execute("ALTER TABLE wallets ADD COLUMN bw_revision_date TEXT", [])?;
+        }
+        let contacts_has: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('contacts') WHERE name = 'bw_revision_date'",
+                [],
+                |row| row.get::<_, i64>(0).map(|c| c > 0),
+            )
+            .unwrap_or(false);
+        if !contacts_has {
+            conn.execute("ALTER TABLE contacts ADD COLUMN bw_revision_date TEXT", [])?;
+        }
+        conn.execute("INSERT INTO _schema_version (version) VALUES (4)", [])?;
     }
 
     Ok(())

@@ -107,7 +107,7 @@ pub fn run(
         if dry_run {
             preview_push(&session)?;
         } else {
-            push_to_bitwarden(&session)?;
+            push_to_bitwarden(&session, force)?;
         }
 
         // Delete propagation runs AFTER push so the push side has already
@@ -332,9 +332,13 @@ fn preview_delete(session: &str) -> Result<(), String> {
 
 // ── Push ────────────────────────────────────────────────────────────
 
-fn push_to_bitwarden(session: &str) -> Result<(), String> {
+fn push_to_bitwarden(session: &str, force: bool) -> Result<(), String> {
     println!("{}", "Push: local → Bitwarden".bold());
     println!();
+
+    // Hold the process write lock for the duration of the push so two
+    // `wlt sync` invocations on the same DB can't race on item create.
+    let _lock = crate::util::WriteLock::acquire()?;
 
     let conn = crate::util::db()?;
     let wallets = load_all_wallets(&conn)?;
@@ -346,10 +350,19 @@ fn push_to_bitwarden(session: &str) -> Result<(), String> {
 
     // Cache folder lookups so we don't hit `bw list folders` per wallet
     let mut folder_cache: HashMap<String, String> = HashMap::new();
-    let mut existing_folders = bw::list_folders(session, "Wallets/").unwrap_or_default();
+    let mut existing_folders = bw::list_folders(session, "Wallets/")
+        .map_err(crate::util::map_bw_session_error)
+        .unwrap_or_default();
     for f in existing_folders.drain(..) {
         folder_cache.insert(f.name.clone(), f.id);
     }
+
+    // Compare-and-swap: collect any wallets whose remote bw_revision_date
+    // has changed since we last pulled or pushed them. Without --force,
+    // we abort the whole push and tell the user to reconcile. This is
+    // what makes two-device usage safe by default — without it, the
+    // second device's push silently overwrites the first device's edits.
+    let mut conflicts: Vec<(String, String, String)> = Vec::new();
 
     let mut created = 0;
     let mut updated = 0;
@@ -362,7 +375,8 @@ fn push_to_bitwarden(session: &str) -> Result<(), String> {
             id.clone()
         } else {
             print!("  Creating folder {}... ", folder_name.cyan());
-            let id = bw::create_folder(session, &folder_name)?;
+            let id = bw::create_folder(session, &folder_name)
+                .map_err(crate::util::map_bw_session_error)?;
             println!("{}", "OK".green());
             folder_cache.insert(folder_name.clone(), id.clone());
             id
@@ -371,27 +385,52 @@ fn push_to_bitwarden(session: &str) -> Result<(), String> {
         // Build the BwItem
         let item = build_bw_item(wallet, &folder_id);
 
-        // Check existing item id
-        let existing_id: Option<String> = conn
+        // Check existing item id and the revision we last saw locally.
+        let (existing_id, local_rev): (Option<String>, Option<String>) = conn
             .query_row(
-                "SELECT bw_item_id FROM wallets WHERE name = ?1",
+                "SELECT bw_item_id, bw_revision_date FROM wallets WHERE name = ?1",
                 [&wallet.name],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .ok()
-            .flatten();
+            .unwrap_or((None, None));
 
         match existing_id {
             Some(id) if !id.is_empty() => {
-                bw::update_item(session, &id, &item)?;
+                // Compare-and-swap: fetch the current BW revision and
+                // bail if it has moved on since we last saw it.
+                if !force {
+                    if let Ok(remote) = bw::get_item(session, &id) {
+                        let remote_rev = remote.revision_date.clone();
+                        if remote_rev.is_some() && remote_rev != local_rev {
+                            conflicts.push((
+                                wallet.name.clone(),
+                                local_rev.clone().unwrap_or_else(|| "(none)".to_string()),
+                                remote_rev.unwrap_or_else(|| "(unknown)".to_string()),
+                            ));
+                            continue;
+                        }
+                    }
+                }
+                let new_rev = bw::update_item(session, &id, &item)
+                    .map_err(crate::util::map_bw_session_error)?;
+                conn.execute(
+                    "UPDATE wallets SET bw_revision_date = ?1 WHERE name = ?2",
+                    rusqlite::params![new_rev, wallet.name],
+                )
+                .ok();
                 println!("  {} {}", "↻".yellow(), wallet.name);
                 updated += 1;
             }
             _ => {
-                let new_id = bw::create_item(session, &item)?;
+                let (new_id, new_rev) = bw::create_item(session, &item)
+                    .map_err(crate::util::map_bw_session_error)?;
                 conn.execute(
-                    "UPDATE wallets SET bw_item_id = ?1, bw_folder_id = ?2 WHERE name = ?3",
-                    rusqlite::params![new_id, folder_id, wallet.name],
+                    "UPDATE wallets
+                        SET bw_item_id = ?1,
+                            bw_folder_id = ?2,
+                            bw_revision_date = ?3
+                      WHERE name = ?4",
+                    rusqlite::params![new_id, folder_id, new_rev, wallet.name],
                 )
                 .map_err(|e| format!("Failed to record bw_item_id: {}", e))?;
                 println!("  {} {}", "+".green(), wallet.name);
@@ -404,9 +443,28 @@ fn push_to_bitwarden(session: &str) -> Result<(), String> {
         crate::util::mark_wallet_synced(&conn, &wallet.name).ok();
     }
 
+    if !conflicts.is_empty() {
+        println!();
+        println!(
+            "{}",
+            "Push aborted — remote changed since last sync:".red().bold()
+        );
+        for (name, local_rev, remote_rev) in &conflicts {
+            println!("  {} {}", "✗".red(), name.cyan());
+            println!("    local revision : {}", local_rev.dimmed());
+            println!("    remote revision: {}", remote_rev.dimmed());
+        }
+        println!();
+        return Err(
+            "Run `wlt sync --pull` first to reconcile, or `wlt sync --push --force` \
+             to overwrite the remote with your local copy."
+                .to_string(),
+        );
+    }
+
     // Push contacts too. Contacts use a separate format and live in
     // Wallets/Contacts. Same dirty-tracking semantics as wallets.
-    let (contacts_new, contacts_updated) = push_contacts(session, &conn, &mut folder_cache)?;
+    let (contacts_new, contacts_updated) = push_contacts(session, &conn, &mut folder_cache, force)?;
 
     // Trigger remote sync so changes are immediately visible across devices
     bw::sync_vault(session)?;
@@ -445,16 +503,27 @@ fn push_contacts(
     session: &str,
     conn: &rusqlite::Connection,
     folder_cache: &mut std::collections::HashMap<String, String>,
+    force: bool,
 ) -> Result<(usize, usize), String> {
     // Load all contacts. We push them all on every sync to keep this
     // simple — the BW item update is idempotent.
     let mut stmt = conn
         .prepare(
-            "SELECT name, address, label, chain_family, added, tags, bw_item_id
+            "SELECT name, address, label, chain_family, added, tags,
+                    bw_item_id, bw_revision_date
              FROM contacts ORDER BY name",
         )
         .map_err(|e| format!("Query error: {}", e))?;
-    let contacts: Vec<(String, String, String, String, String, String, Option<String>)> = stmt
+    let contacts: Vec<(
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    )> = stmt
         .query_map([], |row| {
             Ok((
                 row.get(0)?,
@@ -464,6 +533,7 @@ fn push_contacts(
                 row.get(4)?,
                 row.get(5)?,
                 row.get(6)?,
+                row.get(7)?,
             ))
         })
         .map_err(|e| format!("Query error: {}", e))?
@@ -479,15 +549,17 @@ fn push_contacts(
     let folder_id = if let Some(id) = folder_cache.get(folder_name) {
         id.clone()
     } else {
-        let id = bw::create_folder(session, folder_name)?;
+        let id =
+            bw::create_folder(session, folder_name).map_err(crate::util::map_bw_session_error)?;
         folder_cache.insert(folder_name.to_string(), id.clone());
         id
     };
 
     let mut new_count = 0;
     let mut updated_count = 0;
+    let mut conflicts: Vec<(String, String, String)> = Vec::new();
 
-    for (name, address, label, chain_family, added, tags, existing_id) in &contacts {
+    for (name, address, label, chain_family, added, tags, existing_id, local_rev) in &contacts {
         let notes = format::contact_to_bitwarden_notes(address, label, chain_family, added, tags);
         let item = bw::BwItem {
             id: None,
@@ -504,19 +576,40 @@ fn push_contacts(
             }),
             reprompt: 0,
             favorite: false,
+            revision_date: None,
         };
 
         match existing_id {
             Some(id) if !id.is_empty() => {
-                bw::update_item(session, id, &item)?;
+                if !force {
+                    if let Ok(remote) = bw::get_item(session, id) {
+                        let remote_rev = remote.revision_date.clone();
+                        if remote_rev.is_some() && remote_rev != *local_rev {
+                            conflicts.push((
+                                name.clone(),
+                                local_rev.clone().unwrap_or_else(|| "(none)".to_string()),
+                                remote_rev.unwrap_or_else(|| "(unknown)".to_string()),
+                            ));
+                            continue;
+                        }
+                    }
+                }
+                let new_rev = bw::update_item(session, id, &item)
+                    .map_err(crate::util::map_bw_session_error)?;
+                conn.execute(
+                    "UPDATE contacts SET bw_revision_date = ?1 WHERE name = ?2",
+                    rusqlite::params![new_rev, name],
+                )
+                .ok();
                 println!("  {} contact {}", "↻".yellow(), name);
                 updated_count += 1;
             }
             _ => {
-                let new_id = bw::create_item(session, &item)?;
+                let (new_id, new_rev) = bw::create_item(session, &item)
+                    .map_err(crate::util::map_bw_session_error)?;
                 conn.execute(
-                    "UPDATE contacts SET bw_item_id = ?1 WHERE name = ?2",
-                    rusqlite::params![new_id, name],
+                    "UPDATE contacts SET bw_item_id = ?1, bw_revision_date = ?2 WHERE name = ?3",
+                    rusqlite::params![new_id, new_rev, name],
                 )
                 .ok();
                 println!("  {} contact {}", "+".green(), name);
@@ -531,6 +624,27 @@ fn push_contacts(
             rusqlite::params![now, name],
         )
         .ok();
+    }
+
+    if !conflicts.is_empty() {
+        println!();
+        println!(
+            "{}",
+            "Some contacts skipped — remote changed since last sync:"
+                .red()
+                .bold()
+        );
+        for (name, local_rev, remote_rev) in &conflicts {
+            println!("  {} {}", "✗".red(), name.cyan());
+            println!("    local : {}", local_rev.dimmed());
+            println!("    remote: {}", remote_rev.dimmed());
+        }
+        println!();
+        return Err(
+            "Some contacts have remote conflicts. Run `wlt sync --pull` first, \
+             or `wlt sync --push --force` to overwrite."
+                .to_string(),
+        );
     }
 
     Ok((new_count, updated_count))
@@ -563,22 +677,32 @@ fn build_bw_item_with_key(
         }),
         reprompt: 0,
         favorite: false,
+        revision_date: None,
     }
 }
 
-/// Public helper for the import/create flow: push a wallet to Bitwarden
-/// immediately with a private key in the password field, then record
-/// the new bw_item_id back into the local DB.
+/// Push a wallet to Bitwarden with the private key in the password
+/// field. Returns `(bw_item_id, bw_folder_id)` — does NOT touch the
+/// local DB. The caller is responsible for persisting the IDs locally.
 ///
-/// This is the synchronous-write counterpart to the deferred sync flow.
-/// `wlt key import` and `wlt create burner` use this so the key never
-/// lives only in memory waiting for a future sync.
+/// This separation is intentional: the BW write happens FIRST so that
+/// if the process is killed (or the local INSERT fails) before the
+/// caller's local persistence, the truth lives in Bitwarden and a
+/// `wlt sync --pull` will reconcile. The previous order — local
+/// INSERT first, then BW push — created a window where local had a
+/// wallet record but BW had no key, which is the exact failure that
+/// originally cost a real burner key.
 ///
 /// Requires `BW_SESSION` to be set; returns an error if not.
 pub fn push_wallet_with_key(
     wallet: &Wallet,
     private_key: String,
-) -> Result<(), String> {
+) -> Result<(String, String), String> {
+    // Hold a process-wide write lock for the duration of any BW write
+    // so two `wlt` invocations on the same DB can't both be writing
+    // to BW at the same time and racing on item creation.
+    let _lock = crate::util::WriteLock::acquire()?;
+
     let session = std::env::var("BW_SESSION").map_err(|_| {
         "BW_SESSION not set. To store the key in Bitwarden, run: \
          export BW_SESSION=$(bw unlock --raw) and try again"
@@ -590,67 +714,58 @@ pub fn push_wallet_with_key(
         );
     }
     if bw::get_status() != bw::BwStatus::Unlocked {
-        return Err(
-            "Bitwarden vault is locked. Run: export BW_SESSION=$(bw unlock --raw)".to_string(),
-        );
+        return Err(crate::util::session_expired_msg());
     }
 
     // Find or create the target folder
     let folder_name = format!("Wallets/{}", capitalize(&wallet.owner));
-    let existing_folders = bw::list_folders(&session, "Wallets/").unwrap_or_default();
+    let existing_folders =
+        bw::list_folders(&session, "Wallets/").map_err(crate::util::map_bw_session_error)?;
     let folder_id = match existing_folders.iter().find(|f| f.name == folder_name) {
         Some(f) => f.id.clone(),
-        None => bw::create_folder(&session, &folder_name)?,
+        None => bw::create_folder(&session, &folder_name).map_err(crate::util::map_bw_session_error)?,
     };
 
     // Defensive: check if an item with this name already exists in the
     // target folder BEFORE calling create_item. This handles the
     // retry-after-partial-failure case: a previous push_wallet_with_key
-    // may have succeeded at create_item but failed at the local UPDATE,
-    // leaving an orphaned BW item with no local bw_item_id. Without this
-    // check, the retry would create a SECOND BW item, duplicating.
+    // may have succeeded at create_item but the caller's local INSERT
+    // failed afterwards, leaving an orphaned BW item with no local
+    // bw_item_id. Without this check, the retry would create a SECOND
+    // BW item, duplicating.
+    //
+    // We don't do compare-and-swap conflict detection here because the
+    // caller is in the middle of an interactive create/import flow and
+    // has a private key in memory — bailing on a conflict would force
+    // the user to retype the secret. The new revision_date is captured
+    // from the response and stored, so subsequent pushes via regular
+    // `wlt sync` use compare-and-swap normally.
     let item = build_bw_item_with_key(wallet, &folder_id, Some(private_key));
-    let bw_item_id = match bw::list_items(&session, &folder_id) {
+    let bw_item_id: String = match bw::list_items(&session, &folder_id) {
         Ok(items) => {
             if let Some(existing) = items.into_iter().find(|i| i.name == wallet.name) {
-                // Update in place using the existing id.
-                if let Some(ref id) = existing.id {
-                    bw::update_item(&session, id, &item)?;
-                    existing.id.clone()
+                if let Some(id) = existing.id {
+                    bw::update_item(&session, &id, &item)
+                        .map_err(crate::util::map_bw_session_error)?;
+                    id
                 } else {
-                    bw::create_item(&session, &item).map(Some)?
+                    let (new_id, _rev) = bw::create_item(&session, &item)
+                        .map_err(crate::util::map_bw_session_error)?;
+                    new_id
                 }
             } else {
-                Some(bw::create_item(&session, &item)?)
+                let (new_id, _rev) = bw::create_item(&session, &item)
+                    .map_err(crate::util::map_bw_session_error)?;
+                new_id
             }
         }
-        Err(_) => Some(bw::create_item(&session, &item)?),
+        Err(e) => return Err(crate::util::map_bw_session_error(e)),
     };
-
-    // Record the bw_item_id locally. If this fails, the BW write
-    // already succeeded — print a recovery hint with the id so the
-    // user can manually reconcile if needed.
-    let conn = crate::util::db()?;
-    let new_id = bw_item_id.unwrap_or_default();
-    if let Err(e) = conn.execute(
-        "UPDATE wallets SET bw_item_id = ?1, bw_folder_id = ?2 WHERE name = ?3",
-        rusqlite::params![new_id, folder_id, wallet.name],
-    ) {
-        eprintln!(
-            "warning: BW item written but local UPDATE failed: {}\n\
-             BW item id is {} — run `wlt sync --pull --force` to reconcile.",
-            e, new_id
-        );
-        return Err(format!("Local UPDATE failed after BW push: {}", e));
-    }
-
-    // Mark as synced so the dirty count drops immediately
-    crate::util::mark_wallet_synced(&conn, &wallet.name).ok();
 
     // Trigger remote sync so other devices see the new item
     bw::sync_vault(&session).ok();
 
-    Ok(())
+    Ok((bw_item_id, folder_id))
 }
 
 fn explorer_uri(chain: &ChainFamily, address: &str) -> Option<String> {
@@ -799,6 +914,7 @@ struct PendingWallet {
     address: String,
     bw_item_id: Option<String>,
     bw_folder_id: String,
+    bw_revision_date: Option<String>,
     parsed: format::PartialWallet,
 }
 
@@ -806,6 +922,7 @@ struct PendingWallet {
 struct PendingContact {
     name: String,
     bw_item_id: Option<String>,
+    bw_revision_date: Option<String>,
     parsed: format::PartialContact,
 }
 
@@ -851,6 +968,7 @@ fn pull_from_bitwarden(session: &str) -> Result<(), String> {
                 pending_contacts.push(PendingContact {
                     name: item.name,
                     bw_item_id: item.id,
+                    bw_revision_date: item.revision_date,
                     parsed,
                 });
             }
@@ -876,6 +994,7 @@ fn pull_from_bitwarden(session: &str) -> Result<(), String> {
                 address,
                 bw_item_id: item.id,
                 bw_folder_id: folder.id.clone(),
+                bw_revision_date: item.revision_date,
                 parsed,
             });
         }
@@ -950,6 +1069,7 @@ fn pull_from_bitwarden(session: &str) -> Result<(), String> {
             &pw.address,
             pw.bw_item_id.as_deref(),
             &pw.bw_folder_id,
+            pw.bw_revision_date.as_deref(),
             &pw.parsed,
         )?;
         println!("  {} {}", "↓".cyan(), pw.name);
@@ -962,8 +1082,8 @@ fn pull_from_bitwarden(session: &str) -> Result<(), String> {
         tx.execute(
             "INSERT INTO contacts (
                 name, address, label, chain_family, added, tags,
-                bw_item_id, updated_at, last_pushed_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                bw_item_id, bw_revision_date, updated_at, last_pushed_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
             rusqlite::params![
                 pc.name,
                 pc.parsed.address,
@@ -975,6 +1095,7 @@ fn pull_from_bitwarden(session: &str) -> Result<(), String> {
                     .unwrap_or_else(|| chrono::Local::now().date_naive().to_string()),
                 pc.parsed.tags.join(","),
                 pc.bw_item_id,
+                pc.bw_revision_date,
                 now,
             ],
         )
@@ -1039,6 +1160,7 @@ fn insert_wallet(
     address: &str,
     bw_item_id: Option<&str>,
     bw_folder_id: &str,
+    bw_revision_date: Option<&str>,
     p: &PartialWallet,
 ) -> Result<(), String> {
     let now = Local::now().to_rfc3339();
@@ -1053,10 +1175,10 @@ fn insert_wallet(
             name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
             address, owner, status, origin, key_storage, threshold,
             created, last_audit, seed_ref, env_var, accept_risk, tags,
-            bw_item_id, bw_folder_id, updated_at
+            bw_item_id, bw_folder_id, bw_revision_date, updated_at, last_pushed_at
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21
+            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?22
         )",
         rusqlite::params![
             name,
@@ -1079,6 +1201,7 @@ fn insert_wallet(
             p.tags.join(","),
             bw_item_id,
             bw_folder_id,
+            bw_revision_date,
             now,
         ],
     )

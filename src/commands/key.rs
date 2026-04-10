@@ -135,68 +135,22 @@ pub fn import() -> Result<(), String> {
         }
     };
 
-    // Step 5: Save wallet
+    // Snapshot the address as a plain (non-zeroizing) String so we can
+    // INSERT it locally after wiping the original. The original
+    // `address` is the zeroizable buffer holding the derived address;
+    // we copy the bytes here so the snapshot survives the zeroize call
+    // below. Same for whether a mnemonic was provided.
+    let wallet_addr_for_insert: String = address.as_str().to_string();
+    let mnemonic_was_used: bool = mnemonic.is_some();
+
+    // Step 5 (P1 reorder): if the key needs to live in Bitwarden, push
+    // it FIRST. The BW write is the source of truth; the local INSERT
+    // records that fact afterwards. If killed between push and INSERT,
+    // BW still has the key and `wlt sync --pull` reconciles.
     let today = Local::now().date_naive();
     let now = Local::now().to_rfc3339();
 
-    let wallet_name = name.clone();
-    let wallet_addr = address.clone();
-    let wallet_owner = owner.clone();
-    let tier_str = tier.to_string();
-    let key_str = key_storage.to_string();
-
-    conn.execute(
-        "INSERT INTO wallets (
-            name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
-            address, owner, status, origin, key_storage, threshold,
-            created, last_audit, seed_ref, env_var, accept_risk, tags, updated_at
-        ) VALUES (
-            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-            ?13, ?14, ?15, ?16, ?17, ?18, ?19
-        )",
-        rusqlite::params![
-            wallet_name,
-            tier_str,
-            "eoa",
-            "evm",
-            "",
-            "",
-            wallet_addr,
-            wallet_owner,
-            "active",
-            "imported",
-            key_str,
-            None::<String>,
-            today.to_string(),
-            today.to_string(),
-            None::<String>,
-            None::<String>,
-            None::<String>,
-            "",
-            now,
-        ],
-    )
-    .map_err(|e| format!("Failed to insert wallet: {}", e))?;
-
-    let journal_text = if mnemonic.is_some() {
-        "Imported via seed phrase by wlt key import"
-    } else {
-        "Imported via private key by wlt key import"
-    };
-
-    conn.execute(
-        "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
-         VALUES (?1, ?2, ?3, NULL, NULL)",
-        rusqlite::params![name, today.to_string(), journal_text],
-    )
-    .map_err(|e| format!("Failed to insert journal entry: {}", e))?;
-
-    // Step 6: If the user picked Bitwarden storage, push the key NOW
-    // before zeroizing. This is the critical fix for the bug where
-    // keys were lost between import and a future sync.
-    let bw_pushed = if key_storage == KeyStorage::Bitwarden {
-        // Build a Wallet struct in memory just for the push helper.
-        // This is a minimal version with the fields the BW serializer needs.
+    let bw_ids = if key_storage == KeyStorage::Bitwarden {
         use crate::model::{ChainFamily, Origin, Status, WalletType};
         let wallet = crate::model::Wallet {
             name: name.clone(),
@@ -222,7 +176,7 @@ pub fn import() -> Result<(), String> {
             accept_risk: None,
         };
         match crate::commands::sync::push_wallet_with_key(&wallet, private_key.clone()) {
-            Ok(()) => true,
+            Ok(ids) => Some(ids),
             Err(e) => {
                 // Wipe secrets before returning the error
                 private_key.zeroize();
@@ -234,15 +188,87 @@ pub fn import() -> Result<(), String> {
             }
         }
     } else {
-        false
+        None
     };
 
-    // Step 7: Wipe secrets from memory
+    // Wipe secrets from memory now that BW has them (or we've decided
+    // not to send them) — we don't touch the raw key after this point.
     private_key.zeroize();
     address.zeroize();
     if let Some(ref mut m) = mnemonic {
         m.zeroize();
     }
+
+    // Step 6: Save wallet locally with the BW ids baked in (if pushed).
+    let wallet_name = name.clone();
+    let wallet_addr = wallet_addr_for_insert.clone();
+    let wallet_owner = owner.clone();
+    let tier_str = tier.to_string();
+    let key_str = key_storage.to_string();
+    let (bw_item_id_param, bw_folder_id_param, last_pushed_param) = match &bw_ids {
+        Some((id, folder)) => (Some(id.as_str()), Some(folder.as_str()), Some(now.as_str())),
+        None => (None, None, None),
+    };
+
+    if let Err(e) = conn.execute(
+        "INSERT INTO wallets (
+            name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
+            address, owner, status, origin, key_storage, threshold,
+            created, last_audit, seed_ref, env_var, accept_risk, tags, updated_at,
+            bw_item_id, bw_folder_id, last_pushed_at
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
+        )",
+        rusqlite::params![
+            wallet_name,
+            tier_str,
+            "eoa",
+            "evm",
+            "",
+            "",
+            wallet_addr,
+            wallet_owner,
+            "active",
+            "imported",
+            key_str,
+            None::<String>,
+            today.to_string(),
+            today.to_string(),
+            None::<String>,
+            None::<String>,
+            None::<String>,
+            "",
+            now,
+            bw_item_id_param,
+            bw_folder_id_param,
+            last_pushed_param,
+        ],
+    ) {
+        if let Some((id, _)) = &bw_ids {
+            eprintln!(
+                "warning: Bitwarden item written but local INSERT failed: {}\n\
+                 BW item id: {} — run `wlt sync --pull --force` to reconcile.",
+                e, id
+            );
+        }
+        return Err(format!("Failed to insert wallet: {}", e));
+    }
+
+    let journal_text = if mnemonic_was_used {
+        "Imported via seed phrase by wlt key import"
+    } else {
+        "Imported via private key by wlt key import"
+    };
+
+    conn.execute(
+        "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
+         VALUES (?1, ?2, ?3, NULL, NULL)",
+        rusqlite::params![name, today.to_string(), journal_text],
+    )
+    .map_err(|e| format!("Failed to insert journal entry: {}", e))?;
+
+    let bw_pushed = bw_ids.is_some();
 
     println!();
     println!("{} {} imported", "✓".green().bold(), name.bold());
@@ -409,23 +435,37 @@ pub fn store(name: &str) -> Result<(), String> {
     let private_key = keypair.private_key.clone();
     keypair.private_key.zeroize();
 
-    // Push the key synchronously. This is the critical fix — the
-    // previous version updated the flag but never persisted the key.
+    // Push the key synchronously, then record the new BW ids locally.
     let mut wallet_for_push = wallet;
     wallet_for_push.key_storage = KeyStorage::Bitwarden;
     let push_result =
         crate::commands::sync::push_wallet_with_key(&wallet_for_push, private_key.clone());
     let mut private_key = private_key;
     private_key.zeroize();
-    push_result.map_err(|e| format!("Failed to push key to Bitwarden: {}", e))?;
+    let (bw_item_id, bw_folder_id) =
+        push_result.map_err(|e| format!("Failed to push key to Bitwarden: {}", e))?;
 
-    // Now that the key is in BW, update the local flag and journal
+    // BW now has the key durably. Update the local flag and IDs and
+    // mark synced. If this UPDATE fails, BW already has the truth and
+    // a `wlt sync --pull --force` will reconcile.
     let now = Local::now().to_rfc3339();
-    conn.execute(
-        "UPDATE wallets SET key_storage = 'bitwarden', updated_at = ?1 WHERE name = ?2",
-        rusqlite::params![now, name],
-    )
-    .map_err(|e| format!("Failed to update wallet: {}", e))?;
+    if let Err(e) = conn.execute(
+        "UPDATE wallets
+            SET key_storage = 'bitwarden',
+                updated_at = ?1,
+                last_pushed_at = ?1,
+                bw_item_id = ?2,
+                bw_folder_id = ?3
+          WHERE name = ?4",
+        rusqlite::params![now, bw_item_id, bw_folder_id, name],
+    ) {
+        eprintln!(
+            "warning: BW item written but local UPDATE failed: {}\n\
+             BW item id: {} — run `wlt sync --pull --force` to reconcile.",
+            e, bw_item_id
+        );
+        return Err(format!("Local UPDATE failed after BW push: {}", e));
+    }
 
     let today = Local::now().date_naive().to_string();
     conn.execute(

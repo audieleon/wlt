@@ -35,6 +35,16 @@ pub struct BwItem {
     /// 0 = no master password reprompt
     pub reprompt: u8,
     pub favorite: bool,
+    /// Server-side revision timestamp. Returned by `bw get/list/create/edit`
+    /// and used by wlt for compare-and-swap conflict detection on push.
+    /// Skipped on serialize so we don't try to send it back to bw on
+    /// create/update payloads (which would be ignored at best).
+    #[serde(
+        rename = "revisionDate",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub revision_date: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -176,22 +186,38 @@ pub fn list_items(session: &str, folder_id: &str) -> Result<Vec<BwItem>, String>
     serde_json::from_str(&output).map_err(|e| format!("Failed to parse items: {}", e))
 }
 
-/// Create a new login item. Returns the item ID.
-pub fn create_item(session: &str, item: &BwItem) -> Result<String, String> {
+/// Fetch a single item by id. Used by the conflict-detection path on
+/// push to read the server's current `revisionDate` before overwriting.
+/// Returns Err if the item doesn't exist (so the caller can decide
+/// whether that's an orphaned local row or a real failure).
+pub fn get_item(session: &str, id: &str) -> Result<BwItem, String> {
+    let output = bw_cmd(session, &["get", "item", id])?;
+    serde_json::from_str(&output).map_err(|e| format!("Failed to parse item: {}", e))
+}
+
+/// Create a new login item. Returns the item ID and the server's
+/// initial `revisionDate` so the caller can record both locally for
+/// future conflict detection.
+pub fn create_item(session: &str, item: &BwItem) -> Result<(String, Option<String>), String> {
     let json = serde_json::to_string(item).map_err(|e| format!("Failed to serialize: {}", e))?;
     let encoded = base64_encode(&json);
     let output = bw_cmd(session, &["create", "item", &encoded])?;
     let created: BwItem = serde_json::from_str(&output)
         .map_err(|e| format!("Failed to parse created item: {}", e))?;
-    Ok(created.id.unwrap_or_default())
+    Ok((created.id.unwrap_or_default(), created.revision_date))
 }
 
-/// Update an existing item.
-pub fn update_item(session: &str, id: &str, item: &BwItem) -> Result<(), String> {
+/// Update an existing item. Returns the new `revisionDate` so the
+/// caller can store it locally and the next push can compare against it.
+pub fn update_item(session: &str, id: &str, item: &BwItem) -> Result<Option<String>, String> {
     let json = serde_json::to_string(item).map_err(|e| format!("Failed to serialize: {}", e))?;
     let encoded = base64_encode(&json);
-    bw_cmd(session, &["edit", "item", id, &encoded])?;
-    Ok(())
+    let output = bw_cmd(session, &["edit", "item", id, &encoded])?;
+    // bw edit returns the updated item; pull the new revisionDate out.
+    // If parsing fails (older bw versions might emit nothing on edit),
+    // fall through with None — the next pull will reconcile.
+    let updated: Option<BwItem> = serde_json::from_str(&output).ok();
+    Ok(updated.and_then(|i| i.revision_date))
 }
 
 /// Sync the local Bitwarden cache with the server.

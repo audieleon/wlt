@@ -323,6 +323,11 @@ enum Commands {
         #[arg(long)]
         new_machine: bool,
     },
+    /// Verify the local cache can be reproduced from Bitwarden.
+    /// Read-only — diffs the live local DB against a fresh fetch and
+    /// reports any drift, missing items, or wallets whose keys are
+    /// supposed to be in BW but actually aren't.
+    VerifyRecovery,
     /// Interactive text UI
     Tui,
     /// RPC endpoint configuration
@@ -596,6 +601,12 @@ fn main() {
                 yes,
             } => {
                 if let Err(e) = commands::scan::run(name, chain, deep, yes) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::VerifyRecovery => {
+                if let Err(e) = commands::verify::run() {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }

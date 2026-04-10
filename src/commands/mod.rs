@@ -26,3 +26,4 @@ pub mod sync;
 pub mod tag;
 pub mod tui;
 pub mod update;
+pub mod verify;
