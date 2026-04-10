@@ -16,7 +16,13 @@ pub fn run(
     address_arg: Option<String>,
     tier_arg: Option<String>,
     owner_arg: Option<String>,
+    chains_arg: Vec<String>,
 ) -> Result<(), String> {
+    // Validate any chains passed via --chains against the registry so
+    // we never store typoed entries that scan/show can't resolve.
+    for c in &chains_arg {
+        crate::chain::registry::validate(c)?;
+    }
     println!("{}", "wlt register".bold());
     println!();
 
@@ -139,7 +145,7 @@ pub fn run(
         tier,
         wallet_type,
         chain_family,
-        chains_deployed: Vec::new(),
+        chains_deployed: chains_arg.clone(),
         chains_planned: Vec::new(),
         address: address.clone(),
         owner: owner.clone(),
@@ -178,7 +184,7 @@ pub fn run(
             wallet.tier.to_string(),
             wallet.wallet_type.to_string(),
             wallet.chain_family.to_string(),
-            "",
+            wallet.chains_deployed.join(","),
             "",
             wallet.address,
             wallet.owner,

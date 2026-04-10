@@ -186,6 +186,10 @@ enum Commands {
         tier: Option<String>,
         #[arg(long)]
         owner: Option<String>,
+        /// Comma-separated list of chains this wallet operates on
+        /// (e.g. "eth,base,bnb"). Each must match a chain in the registry.
+        #[arg(long, value_delimiter = ',')]
+        chains: Vec<String>,
     },
     /// Change metadata on a wallet
     Update {
@@ -204,6 +208,11 @@ enum Commands {
         env_var: Option<String>,
         #[arg(long)]
         accept_risk: Option<String>,
+        /// Replace the chains_deployed list (comma-separated, e.g.
+        /// "eth,base,bnb"). Each chain must exist in the chain registry.
+        /// Pass an empty string to clear: --chains ""
+        #[arg(long, value_delimiter = ',')]
+        chains: Option<Vec<String>>,
         /// Skip confirmation prompts (e.g. for tier changes)
         #[arg(long, short)]
         yes: bool,
@@ -547,8 +556,9 @@ fn main() {
                 address,
                 tier,
                 owner,
+                chains,
             } => {
-                if let Err(e) = commands::register::run(what, name, address, tier, owner) {
+                if let Err(e) = commands::register::run(what, name, address, tier, owner, chains) {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }
@@ -597,6 +607,7 @@ fn main() {
                 seed_ref,
                 env_var,
                 accept_risk,
+                chains,
                 yes,
             } => {
                 if let Err(e) = commands::update::run(
@@ -608,6 +619,7 @@ fn main() {
                     seed_ref,
                     env_var,
                     accept_risk,
+                    chains,
                     yes,
                 ) {
                     eprintln!("Error: {}", e);

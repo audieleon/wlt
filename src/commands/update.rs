@@ -16,6 +16,7 @@ pub fn run(
     seed_ref: Option<String>,
     env_var: Option<String>,
     accept_risk: Option<String>,
+    chains: Option<Vec<String>>,
     yes: bool,
 ) -> Result<(), String> {
     let conn = crate::util::db()?;
@@ -87,9 +88,20 @@ pub fn run(
         params.push(Box::new(r.clone()));
         changes.push(("accept_risk", r));
     }
+    if let Some(ref c) = chains {
+        // Validate every chain against the registry so we never store
+        // typoed entries that scan/show can't resolve.
+        for chain_id in c {
+            crate::chain::registry::validate(chain_id)?;
+        }
+        let csv = c.join(",");
+        sets.push(format!("chains_deployed = ?{}", params.len() + 1));
+        params.push(Box::new(csv.clone()));
+        changes.push(("chains", csv));
+    }
 
     if sets.is_empty() {
-        return Err("No fields to update. Pass at least one --tier/--owner/--seed-ref/--env-var/--accept-risk.".to_string());
+        return Err("No fields to update. Pass at least one --tier/--owner/--seed-ref/--env-var/--accept-risk/--chains.".to_string());
     }
 
     // Always bump updated_at
