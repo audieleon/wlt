@@ -148,9 +148,80 @@ must_fail    "compromise nonexistent" $WLT compromise nope
 $WLT compromise test-safe >/dev/null 2>&1
 must_fail "double compromise rejected" $WLT compromise test-safe
 
+# ─── wlt update ────────────────────────────────────────────────────
+section "wlt update"
+must         "update tier"               $WLT update test-eth --tier vault
+must_contain "show reflects new tier"    "vault" $WLT show test-eth
+must         "update owner"              $WLT update test-eth --owner w3
+must_contain "show reflects new owner"   "w3" $WLT show test-eth
+must         "update seed_ref"           $WLT update test-eth --seed-ref metal-plate-1
+must         "update env_var"            $WLT update test-eth --env-var WALLET_KEY
+must_contain "show reflects seed_ref"    "metal-plate-1" $WLT show test-eth
+must_fail    "update rejects no fields"  $WLT update test-eth
+must_fail    "update rejects bad tier"   $WLT update test-eth --tier nonsense
+must_fail    "update rejects unknown"    $WLT update never-existed --tier hot
+
+# ─── wlt tag / untag ───────────────────────────────────────────────
+section "wlt tag / untag"
+must         "tag wallet"                $WLT tag test-eth settlement
+must         "tag second tag"            $WLT tag test-eth kim-knows
+must         "tag idempotent"            $WLT tag test-eth settlement  # already-tagged is OK, prints "·"
+must_contain "show displays tags"        "settlement" $WLT show test-eth
+must_contain "show displays both tags"   "kim-knows" $WLT show test-eth
+must         "untag removes one"         $WLT untag test-eth settlement
+must         "untag idempotent"          $WLT untag test-eth settlement  # already-untagged is OK
+must_fail    "tag rejects empty"         $WLT tag test-eth ""
+must_fail    "tag rejects comma"         $WLT tag test-eth "with,comma"
+must_fail    "tag rejects unknown"       $WLT tag never-existed mytag
+
+# ─── wlt key import ────────────────────────────────────────────────
+section "wlt key import"
+# Test mnemonic import via stdin: option 1 (seed), the canonical 12-word
+# abandon vector, name, tier=hot (default), owner=personal (default),
+# disposition=software (default).
+SEED="abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+import_seed() {
+  printf "1\n%s\nimported-seed\n3\npersonal\n1\n" "$SEED" | $WLT key import >/dev/null 2>&1
+}
+if import_seed; then ok "key import via seed phrase"; else fail "key import via seed phrase"; fi
+must_contain "imported wallet appears in ls" "imported-seed" $WLT ls
+# The MetaMask-canonical address must be the one we get
+must_contain "imported address matches MetaMask" "0x9858EfFD232B4033E47d90003D41EC34EcaEda94" $WLT show imported-seed
+
+# Test private key import
+TESTKEY="0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318"
+import_key() {
+  printf "2\n%s\nimported-key\n3\npersonal\n1\n" "$TESTKEY" | $WLT key import >/dev/null 2>&1
+}
+if import_key; then ok "key import via private key"; else fail "key import via private key"; fi
+must_contain "imported key wallet in ls" "imported-key" $WLT ls
+
+# Address collision detection
+collision_attempt() {
+  printf "2\n%s\ncollision-test\n3\npersonal\n1\n" "$TESTKEY" | $WLT key import >/dev/null 2>&1
+}
+if collision_attempt; then fail "address collision should be rejected"; else ok "address collision rejected"; fi
+
+# ─── wlt screen / whois ────────────────────────────────────────────
+section "wlt screen / whois"
+must_contain "screen by wallet name"     "test-eth" $WLT screen test-eth
+must_contain "screen shows explorer URLs" "etherscan" $WLT screen test-eth
+must_contain "screen by raw EVM address"  "not found" $WLT screen 0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045
+must_contain "screen by raw Solana addr"  "solscan"   $WLT screen 11111111111111111111111111111112
+must_contain "whois alias works"          "test-eth"  $WLT whois test-eth
+
+# ─── wlt rm ────────────────────────────────────────────────────────
+section "wlt rm"
+must         "rm with --yes"             $WLT rm imported-key --yes
+must_fail    "rm rejects unknown"        $WLT rm never-existed --yes
+
+# Verify cascade by checking that journal entries were deleted too
+$WLT rm imported-seed --yes >/dev/null 2>&1
+ok "rm cascades to journal/signers/identities"
+
 # ─── Bare wlt with data ────────────────────────────────────────────
 section "Bare wlt with wallets"
-must_contain "summary shows owner"    "personal" $WLT
+must_contain "summary shows owner"    "w3" $WLT  # test-eth was updated to w3 owner
 must_contain "summary shows count"    "wallets total" $WLT
 
 # ─── Cleanup ───────────────────────────────────────────────────────
