@@ -603,18 +603,46 @@ pub fn push_wallet_with_key(
         None => bw::create_folder(&session, &folder_name)?,
     };
 
-    // Build the item with the key in password
+    // Defensive: check if an item with this name already exists in the
+    // target folder BEFORE calling create_item. This handles the
+    // retry-after-partial-failure case: a previous push_wallet_with_key
+    // may have succeeded at create_item but failed at the local UPDATE,
+    // leaving an orphaned BW item with no local bw_item_id. Without this
+    // check, the retry would create a SECOND BW item, duplicating.
     let item = build_bw_item_with_key(wallet, &folder_id, Some(private_key));
-    let new_id = bw::create_item(&session, &item)?;
+    let bw_item_id = match bw::list_items(&session, &folder_id) {
+        Ok(items) => {
+            if let Some(existing) = items.into_iter().find(|i| i.name == wallet.name) {
+                // Update in place using the existing id.
+                if let Some(ref id) = existing.id {
+                    bw::update_item(&session, id, &item)?;
+                    existing.id.clone()
+                } else {
+                    bw::create_item(&session, &item).map(Some)?
+                }
+            } else {
+                Some(bw::create_item(&session, &item)?)
+            }
+        }
+        Err(_) => Some(bw::create_item(&session, &item)?),
+    };
 
-    // Record the bw_item_id locally so the next sync updates instead
-    // of duplicating
+    // Record the bw_item_id locally. If this fails, the BW write
+    // already succeeded — print a recovery hint with the id so the
+    // user can manually reconcile if needed.
     let conn = crate::util::db()?;
-    conn.execute(
+    let new_id = bw_item_id.unwrap_or_default();
+    if let Err(e) = conn.execute(
         "UPDATE wallets SET bw_item_id = ?1, bw_folder_id = ?2 WHERE name = ?3",
         rusqlite::params![new_id, folder_id, wallet.name],
-    )
-    .map_err(|e| format!("Failed to record bw_item_id: {}", e))?;
+    ) {
+        eprintln!(
+            "warning: BW item written but local UPDATE failed: {}\n\
+             BW item id is {} — run `wlt sync --pull --force` to reconcile.",
+            e, new_id
+        );
+        return Err(format!("Local UPDATE failed after BW push: {}", e));
+    }
 
     // Mark as synced so the dirty count drops immediately
     crate::util::mark_wallet_synced(&conn, &wallet.name).ok();
@@ -654,30 +682,48 @@ fn delete_orphaned_bitwarden_items(session: &str) -> Result<(), String> {
         .filter_map(|r| r.ok())
         .collect();
 
-    // Walk every Wallets/* folder and find orphaned wlt items
+    // Build the local contact name set as well so we can detect
+    // orphaned contact items in Wallets/Contacts
+    let mut contact_stmt = conn
+        .prepare("SELECT name FROM contacts")
+        .map_err(|e| format!("Query error: {}", e))?;
+    let local_contact_names: std::collections::HashSet<String> = contact_stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| format!("Query error: {}", e))?
+        .filter_map(|r| r.ok())
+        .collect();
+
+    // Walk every Wallets/* folder (including Contacts) and find orphans
     let folders = bw::list_folders(session, "Wallets/").unwrap_or_default();
     let mut orphans: Vec<(String, String, String)> = Vec::new(); // (folder, item_name, item_id)
 
     for folder in &folders {
-        // Skip Wallets/Contacts — those aren't wallets
-        if folder.name == "Wallets/Contacts" {
-            continue;
-        }
+        let is_contacts_folder = folder.name == "Wallets/Contacts";
         let items = match bw::list_items(session, &folder.id) {
             Ok(v) => v,
             Err(_) => continue,
         };
         for item in items {
-            // Only consider items that look like wlt-managed (have our header)
-            let is_wlt = item
+            // Only consider items that look like wlt-managed (have our header).
+            // Wallet items start with "⚠ MANAGED BY wlt" but NOT
+            // "⚠ MANAGED BY wlt (contact)". Contact items start with the
+            // longer prefix. We dispatch on folder name instead — items
+            // in Wallets/Contacts are checked against local contact names,
+            // items elsewhere against local wallet names.
+            let header_ok = item
                 .notes
                 .as_deref()
                 .map(|n| n.starts_with("⚠ MANAGED BY wlt"))
                 .unwrap_or(false);
-            if !is_wlt {
+            if !header_ok {
                 continue;
             }
-            if local_names.contains(&item.name) {
+            let is_local = if is_contacts_folder {
+                local_contact_names.contains(&item.name)
+            } else {
+                local_names.contains(&item.name)
+            };
+            if is_local {
                 continue;
             }
             if let Some(id) = item.id {
@@ -747,6 +793,22 @@ fn delete_orphaned_bitwarden_items(session: &str) -> Result<(), String> {
 
 // ── Pull ────────────────────────────────────────────────────────────
 
+/// Buffered wallet ready to be inserted into the local DB during pull.
+struct PendingWallet {
+    name: String,
+    address: String,
+    bw_item_id: Option<String>,
+    bw_folder_id: String,
+    parsed: format::PartialWallet,
+}
+
+/// Buffered contact ready to be inserted into the local DB during pull.
+struct PendingContact {
+    name: String,
+    bw_item_id: Option<String>,
+    parsed: format::PartialContact,
+}
+
 fn pull_from_bitwarden(session: &str) -> Result<(), String> {
     println!("{}", "Pull: Bitwarden → local".bold());
     println!();
@@ -760,34 +822,24 @@ fn pull_from_bitwarden(session: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    let conn = crate::util::db()?;
-
-    // Wipe existing wallet AND contact data — Bitwarden is authoritative
-    conn.execute_batch(
-        "DELETE FROM journal;
-         DELETE FROM identities;
-         DELETE FROM signers;
-         DELETE FROM wallets;
-         DELETE FROM contacts;",
-    )
-    .map_err(|e| format!("Failed to clear local cache: {}", e))?;
-
-    let mut total = 0;
+    // PHASE 1 — fetch and parse everything into memory BEFORE touching
+    // the local DB. Network calls happen here, no DB locks held. If any
+    // fetch or parse fails partway, the local DB is untouched.
+    let mut pending_wallets: Vec<PendingWallet> = Vec::new();
+    let mut pending_contacts: Vec<PendingContact> = Vec::new();
     let mut skipped = 0;
-    let mut contacts_pulled = 0;
 
     for folder in &folders {
-        // Folder name like "Wallets/Personal" → owner "personal"
         let owner = folder
             .name
             .strip_prefix("Wallets/")
             .map(|s| s.to_lowercase())
             .unwrap_or_else(|| "personal".to_string());
 
-        // Wallets/Contacts gets the contact pull treatment instead
+        let items = bw::list_items(session, &folder.id)?;
+
         if owner == "contacts" {
-            let items = bw::list_items(session, &folder.id).unwrap_or_default();
-            for item in &items {
+            for item in items {
                 let Some(notes) = item.notes.as_deref() else {
                     skipped += 1;
                     continue;
@@ -796,71 +848,171 @@ fn pull_from_bitwarden(session: &str) -> Result<(), String> {
                     skipped += 1;
                     continue;
                 };
-                let now = chrono::Local::now().to_rfc3339();
-                conn.execute(
-                    "INSERT INTO contacts (
-                        name, address, label, chain_family, added, tags,
-                        bw_item_id, updated_at, last_pushed_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
-                    rusqlite::params![
-                        item.name,
-                        parsed.address,
-                        parsed.label,
-                        parsed.chain_family,
-                        parsed
-                            .added
-                            .map(|d| d.to_string())
-                            .unwrap_or_else(|| chrono::Local::now().date_naive().to_string()),
-                        parsed.tags.join(","),
-                        item.id,
-                        now,
-                    ],
-                )
-                .ok();
-                println!("  {} contact {}", "↓".cyan(), item.name);
-                contacts_pulled += 1;
+                pending_contacts.push(PendingContact {
+                    name: item.name,
+                    bw_item_id: item.id,
+                    parsed,
+                });
             }
             continue;
         }
 
-        let items = bw::list_items(session, &folder.id)?;
-
-        for item in &items {
+        for item in items {
             let Some(notes) = item.notes.as_deref() else {
                 skipped += 1;
                 continue;
             };
-
             let Some(parsed) = format::from_bitwarden_notes(notes) else {
                 skipped += 1;
                 continue;
             };
-
             let address = item
                 .login
                 .as_ref()
                 .and_then(|l| l.username.clone())
                 .unwrap_or_default();
-
-            insert_wallet(
-                &conn,
-                &item.name,
-                &address,
-                item.id.as_deref(),
-                &folder.id,
-                &parsed,
-            )?;
-            println!("  {} {}", "↓".cyan(), item.name);
-            total += 1;
+            pending_wallets.push(PendingWallet {
+                name: item.name,
+                address,
+                bw_item_id: item.id,
+                bw_folder_id: folder.id.clone(),
+                parsed,
+            });
         }
     }
+
+    // PHASE 2 — atomic local DB swap. Wipe and rebuild inside a single
+    // transaction so a mid-flight failure rolls back to the prior state
+    // instead of leaving a half-empty DB.
+    //
+    // wallet_activity is per-device on-chain history (populated by
+    // `wlt scan`) and not stored in Bitwarden. By default the wallets
+    // wipe would CASCADE-delete it, losing scan history. We snapshot
+    // it first and re-insert any rows whose wallet still exists after
+    // the pull.
+    let conn = crate::util::db()?;
+
+    // Snapshot wallet_activity before the wipe.
+    #[allow(clippy::type_complexity)]
+    let activity_snapshot: Vec<(
+        String,
+        String,
+        Option<i64>,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        String,
+    )> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT wallet_name, chain, last_nonce, last_tx_hash,
+                        last_block, last_tx_time, last_scanned
+                 FROM wallet_activity",
+            )
+            .map_err(|e| format!("Query error: {}", e))?;
+        let collected: Vec<_> = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })
+            .map_err(|e| format!("Query error: {}", e))?
+            .filter_map(|r| r.ok())
+            .collect();
+        collected
+    };
+
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to begin pull transaction: {}", e))?;
+
+    tx.execute_batch(
+        "DELETE FROM journal;
+         DELETE FROM identities;
+         DELETE FROM signers;
+         DELETE FROM wallets;
+         DELETE FROM contacts;",
+    )
+    .map_err(|e| format!("Failed to clear local cache: {}", e))?;
+
+    let mut total_wallets = 0;
+    for pw in &pending_wallets {
+        // Transaction derefs to Connection so insert_wallet works inside the tx.
+        insert_wallet(
+            &tx,
+            &pw.name,
+            &pw.address,
+            pw.bw_item_id.as_deref(),
+            &pw.bw_folder_id,
+            &pw.parsed,
+        )?;
+        println!("  {} {}", "↓".cyan(), pw.name);
+        total_wallets += 1;
+    }
+
+    let mut contacts_pulled = 0;
+    let now = chrono::Local::now().to_rfc3339();
+    for pc in &pending_contacts {
+        tx.execute(
+            "INSERT INTO contacts (
+                name, address, label, chain_family, added, tags,
+                bw_item_id, updated_at, last_pushed_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+            rusqlite::params![
+                pc.name,
+                pc.parsed.address,
+                pc.parsed.label,
+                pc.parsed.chain_family,
+                pc.parsed
+                    .added
+                    .map(|d| d.to_string())
+                    .unwrap_or_else(|| chrono::Local::now().date_naive().to_string()),
+                pc.parsed.tags.join(","),
+                pc.bw_item_id,
+                now,
+            ],
+        )
+        .map_err(|e| format!("Failed to insert contact {}: {}", pc.name, e))?;
+        println!("  {} contact {}", "↓".cyan(), pc.name);
+        contacts_pulled += 1;
+    }
+
+    // Re-insert wallet_activity for wallets that still exist after the pull.
+    // Activity for wallets that no longer exist (deleted from BW since the
+    // last scan) is dropped — they're gone anyway.
+    let surviving_names: std::collections::HashSet<&str> =
+        pending_wallets.iter().map(|w| w.name.as_str()).collect();
+    let mut activity_restored = 0;
+    for (wallet_name, chain, nonce, tx_hash, block, tx_time, scanned) in &activity_snapshot {
+        if !surviving_names.contains(wallet_name.as_str()) {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO wallet_activity (
+                wallet_name, chain, last_nonce, last_tx_hash,
+                last_block, last_tx_time, last_scanned
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![wallet_name, chain, nonce, tx_hash, block, tx_time, scanned],
+        )
+        .map_err(|e| format!("Failed to restore activity for {}: {}", wallet_name, e))?;
+        activity_restored += 1;
+    }
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit pull: {}", e))?;
 
     println!();
     println!(
         "{} {} wallet{} pulled ({} non-wlt items skipped)",
         "✓".green().bold(),
-        total,
-        if total == 1 { "" } else { "s" },
+        total_wallets,
+        if total_wallets == 1 { "" } else { "s" },
         skipped
     );
     if contacts_pulled > 0 {
@@ -868,6 +1020,13 @@ fn pull_from_bitwarden(session: &str) -> Result<(), String> {
             "  {} contact{} pulled",
             contacts_pulled,
             if contacts_pulled == 1 { "" } else { "s" }
+        );
+    }
+    if activity_restored > 0 {
+        println!(
+            "  {} scan record{} preserved",
+            activity_restored,
+            if activity_restored == 1 { "" } else { "s" }
         );
     }
 

@@ -21,6 +21,53 @@ const CONTACT_HEADER: &str = "⚠ MANAGED BY wlt (contact) — do not edit manua
 /// can't be parsed and treated as legitimate.
 const FORMAT_VERSION: &str = "wlt-format=1";
 
+// ── Text escape helpers ─────────────────────────────────────────────
+
+/// Escape control characters in text fields so the line-based format
+/// survives a round-trip through Bitwarden. Backslashes themselves are
+/// also escaped so the round-trip is unambiguous.
+fn escape_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            // Drop other C0 control characters — they shouldn't appear
+            // in user-typed notes and would just confuse the parser.
+            c if (c as u32) < 0x20 => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Inverse of `escape_text`. Unknown escape sequences pass through as
+/// the literal characters so we never panic on slightly-malformed input.
+fn unescape_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
 // ── Serializer ──────────────────────────────────────────────────────
 
 /// Serialize a Wallet to the Bitwarden notes format.
@@ -117,14 +164,14 @@ pub fn to_bitwarden_notes(wallet: &Wallet) -> String {
 
     // [journal] section. The text portion is the LAST field on the line
     // and we use splitn(3, '|') in the parser, so user text containing
-    // pipes survives intact. Newlines in text would still break things,
-    // so we replace any embedded newlines with a literal \n marker that
-    // the parser can either preserve or restore.
+    // pipes survives intact. Newlines, tabs, carriage returns, and other
+    // control characters would break the line-based format, so we escape
+    // them via `escape_text` and the parser inverts via `unescape_text`.
     if !wallet.journal.is_empty() {
         lines.push(String::new());
         lines.push("[journal]".to_string());
         for entry in &wallet.journal {
-            let safe_text = entry.text.replace('\n', "\\n");
+            let safe_text = escape_text(&entry.text);
             let mut line = format!("{}", entry.date);
             if let Some(ref tx) = entry.tx_hash {
                 let chain = entry.tx_chain.as_deref().unwrap_or("eth");
@@ -326,8 +373,8 @@ fn parse_journal_entry(line: &str) -> Option<JournalEntry> {
 
     let date = NaiveDate::parse_from_str(parts[0], "%Y-%m-%d").ok()?;
 
-    // Helper: restore literal \n escapes in text fields back to newlines
-    let restore = |s: &str| s.replace("\\n", "\n");
+    // Helper: restore escape sequences in text fields back to control chars
+    let restore = unescape_text;
 
     if parts.len() == 2 {
         // date | text
@@ -875,6 +922,67 @@ mod tests {
         let notes = to_bitwarden_notes(&wallet);
         let parsed = from_bitwarden_notes(&notes).expect("should parse");
         assert_eq!(parsed.journal[0].text, "first line\nsecond line");
+    }
+
+    #[test]
+    fn escape_text_round_trips_control_chars_and_backslashes() {
+        // Backslashes are escaped first, so a literal "\n" in user text
+        // doesn't get re-interpreted as a newline on the parse side.
+        let cases = [
+            "plain text",
+            "with\nnewline",
+            "with\ttab",
+            "with\rcarriage",
+            "with\\backslash",
+            "literal \\n that's not a newline",
+            "mix\nof\teverything\\and\\\\nmore",
+        ];
+        for case in cases {
+            assert_eq!(unescape_text(&escape_text(case)), case, "case: {:?}", case);
+        }
+    }
+
+    #[test]
+    fn escape_text_drops_other_control_chars() {
+        // Bare \x01 should be silently dropped — it would just confuse
+        // the parser and isn't something a user types deliberately.
+        let escaped = escape_text("hello\x01world");
+        assert_eq!(escaped, "helloworld");
+    }
+
+    #[test]
+    fn journal_entry_with_tabs_round_trips() {
+        let wallet = Wallet {
+            name: "test".to_string(),
+            tier: Tier::Hot,
+            wallet_type: WalletType::Eoa,
+            chain_family: ChainFamily::Evm,
+            chains_deployed: Vec::new(),
+            chains_planned: Vec::new(),
+            address: "0x1234".to_string(),
+            owner: "personal".to_string(),
+            status: Status::Active,
+            origin: Origin::Created,
+            key_storage: KeyStorage::None,
+            threshold: None,
+            signers: Vec::new(),
+            identities: Vec::new(),
+            tags: Vec::new(),
+            journal: vec![JournalEntry {
+                date: NaiveDate::from_ymd_opt(2026, 4, 9).unwrap(),
+                text: "col1\tcol2\tcol3".to_string(),
+                tx_hash: None,
+                tx_chain: None,
+            }],
+            created: NaiveDate::from_ymd_opt(2026, 4, 9).unwrap(),
+            last_audit: None,
+            seed_ref: None,
+            env_var: None,
+            accept_risk: None,
+        };
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+        assert_eq!(parsed.journal[0].text, "col1\tcol2\tcol3");
     }
 
     #[test]

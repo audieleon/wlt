@@ -476,13 +476,24 @@ fn handle_tag_key(app: &mut App, key: KeyEvent, conn: &Connection) -> bool {
 
 fn insert_journal_entry(conn: &Connection, wallet: &str, text: &str) -> Result<(), String> {
     let today = chrono::Local::now().date_naive().to_string();
-    conn.execute(
+    let now = chrono::Local::now().to_rfc3339();
+    // Wrap in a transaction so the journal insert and the wallet
+    // updated_at bump happen atomically. Without bumping updated_at,
+    // dirty detection misses TUI-added notes and the user could lose
+    // them on a future `wlt sync --pull`.
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute(
         "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
          VALUES (?1, ?2, ?3, NULL, NULL)",
         rusqlite::params![wallet, today, text],
     )
-    .map(|_| ())
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    tx.execute(
+        "UPDATE wallets SET updated_at = ?1 WHERE name = ?2",
+        rusqlite::params![now, wallet],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
 }
 
 /// Returns true if the tag was newly added, false if it was already present.

@@ -292,6 +292,12 @@ fn format_age(rfc3339: &str) -> String {
     };
     let age = Local::now().signed_duration_since(then);
     let secs = age.num_seconds();
+    // Negative durations mean the timestamp is in the future — clock
+    // skew, a wrong device clock, or a corrupted record. Don't render
+    // gibberish like "-3600m ago".
+    if secs < 0 {
+        return "in the future".to_string();
+    }
     if secs < 60 {
         format!("{}s ago", secs)
     } else if secs < 3600 {
