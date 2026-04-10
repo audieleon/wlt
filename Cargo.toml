@@ -45,6 +45,10 @@ toml = "0.8"
 ureq = { version = "2", features = ["json"] }
 uuid = { version = "1", features = ["v4"] }
 
+# TUI
+crossterm = "0.27"
+ratatui = "0.26"
+
 [profile.release]
 strip = true
 lto = true

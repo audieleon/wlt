@@ -15,4 +15,5 @@ pub mod show;
 pub mod status;
 pub mod sync;
 pub mod tag;
+pub mod tui;
 pub mod update;

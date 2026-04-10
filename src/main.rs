@@ -252,6 +252,8 @@ enum Commands {
         #[arg(long)]
         new_machine: bool,
     },
+    /// Interactive text UI
+    Tui,
     /// RPC endpoint configuration
     Rpc {
         #[command(subcommand)]
@@ -487,6 +489,12 @@ fn main() {
             }
             Commands::Scan { name, chain, deep } => {
                 if let Err(e) = commands::scan::run(name, chain, deep) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Tui => {
+                if let Err(e) = commands::tui::run() {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }
