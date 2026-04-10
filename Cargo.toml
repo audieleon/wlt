@@ -27,6 +27,7 @@ solana-sdk = "2"
 # Crypto — general
 bip32 = "0.5"
 bip39 = { version = "2", features = ["rand"] }
+bs58 = "0.5"
 hmac = "0.12"
 rand = "0.8"
 sha2 = "0.10"

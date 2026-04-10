@@ -194,6 +194,13 @@ pub fn sync_vault(session: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Delete an item by id. Soft-delete (moves to trash) by default with bw,
+/// which is recoverable from the Bitwarden UI for ~30 days.
+pub fn delete_item(session: &str, id: &str) -> Result<(), String> {
+    bw_cmd(session, &["delete", "item", id])?;
+    Ok(())
+}
+
 /// Run a `bw` command with the session key and return stdout.
 fn bw_cmd(session: &str, args: &[&str]) -> Result<String, String> {
     let output = Command::new("bw")

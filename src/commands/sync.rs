@@ -18,7 +18,7 @@ use crate::format::{self, PartialWallet};
 use crate::model::*;
 use crate::store::{bitwarden as bw, local};
 
-pub fn run(pull: bool, push: bool) -> Result<(), String> {
+pub fn run(pull: bool, push: bool, delete: bool) -> Result<(), String> {
     // Default to push if neither flag set
     let push = push || !pull;
 
@@ -41,6 +41,13 @@ pub fn run(pull: bool, push: bool) -> Result<(), String> {
 
     if push {
         push_to_bitwarden(&session)?;
+
+        // Delete propagation runs AFTER push so the push side has already
+        // recorded any new bw_item_ids in the local DB. Otherwise we might
+        // mistakenly think a freshly-pushed wallet is "missing locally".
+        if delete {
+            delete_orphaned_bitwarden_items(&session)?;
+        }
     }
 
     Ok(())
@@ -160,6 +167,112 @@ fn explorer_uri(chain: &ChainFamily, address: &str) -> Option<String> {
         ChainFamily::Solana => Some(format!("https://solscan.io/account/{}", address)),
         ChainFamily::Bitcoin => Some(format!("https://mempool.space/address/{}", address)),
     }
+}
+
+// ── Delete propagation ──────────────────────────────────────────────
+
+fn delete_orphaned_bitwarden_items(session: &str) -> Result<(), String> {
+    use std::io::{self, Write};
+
+    println!();
+    println!("{}", "Delete propagation: Bitwarden → trash".bold());
+    println!();
+
+    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+
+    // Build the set of names that exist locally
+    let mut stmt = conn
+        .prepare("SELECT name FROM wallets")
+        .map_err(|e| format!("Query error: {}", e))?;
+    let local_names: std::collections::HashSet<String> = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| format!("Query error: {}", e))?
+        .filter_map(|r| r.ok())
+        .collect();
+
+    // Walk every Wallets/* folder and find orphaned wlt items
+    let folders = bw::list_folders(session, "Wallets/").unwrap_or_default();
+    let mut orphans: Vec<(String, String, String)> = Vec::new(); // (folder, item_name, item_id)
+
+    for folder in &folders {
+        // Skip Wallets/Contacts — those aren't wallets
+        if folder.name == "Wallets/Contacts" {
+            continue;
+        }
+        let items = match bw::list_items(session, &folder.id) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        for item in items {
+            // Only consider items that look like wlt-managed (have our header)
+            let is_wlt = item
+                .notes
+                .as_deref()
+                .map(|n| n.starts_with("⚠ MANAGED BY wlt"))
+                .unwrap_or(false);
+            if !is_wlt {
+                continue;
+            }
+            if local_names.contains(&item.name) {
+                continue;
+            }
+            if let Some(id) = item.id {
+                orphans.push((folder.name.clone(), item.name, id));
+            }
+        }
+    }
+
+    if orphans.is_empty() {
+        println!("  No orphaned wlt items in Bitwarden.");
+        return Ok(());
+    }
+
+    println!("  Found {} orphaned item{}:", orphans.len(), if orphans.len() == 1 { "" } else { "s" });
+    for (folder, name, _) in &orphans {
+        println!("    {} {} {}", "✗".red(), folder.dimmed(), name.cyan());
+    }
+    println!();
+    println!(
+        "{}",
+        "These items will be moved to Bitwarden's trash (recoverable for ~30 days)."
+            .yellow()
+    );
+    print!("Proceed? Type the number {} to confirm: ", orphans.len().to_string().bold());
+    io::stdout().flush().ok();
+
+    let mut input = String::new();
+    io::stdin()
+        .read_line(&mut input)
+        .map_err(|e| format!("Failed to read input: {}", e))?;
+    if input.trim() != orphans.len().to_string() {
+        println!("Cancelled.");
+        return Ok(());
+    }
+
+    println!();
+    let mut deleted = 0;
+    for (_, name, id) in &orphans {
+        match bw::delete_item(session, id) {
+            Ok(()) => {
+                println!("  {} {} moved to trash", "✓".green(), name);
+                deleted += 1;
+            }
+            Err(e) => {
+                println!("  {} {} {}", "✗".red(), name, e.dimmed());
+            }
+        }
+    }
+
+    bw::sync_vault(session).ok();
+
+    println!();
+    println!(
+        "{} {} item{} deleted",
+        "✓".green().bold(),
+        deleted,
+        if deleted == 1 { "" } else { "s" }
+    );
+    Ok(())
 }
 
 // ── Pull ────────────────────────────────────────────────────────────

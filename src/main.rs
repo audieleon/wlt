@@ -245,6 +245,11 @@ enum Commands {
         /// Push local changes to Bitwarden
         #[arg(long)]
         push: bool,
+        /// After push, move orphaned wlt items in Bitwarden to trash
+        /// (items present in BW but no longer in local DB). Prompts
+        /// for confirmation by typing the count.
+        #[arg(long)]
+        delete: bool,
     },
     /// Export wallet data
     Export {
@@ -400,8 +405,8 @@ fn main() {
                     std::process::exit(1);
                 }
             }
-            Commands::Sync { pull, push } => {
-                if let Err(e) = commands::sync::run(pull, push) {
+            Commands::Sync { pull, push, delete } => {
+                if let Err(e) = commands::sync::run(pull, push, delete) {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }

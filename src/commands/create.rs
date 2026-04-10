@@ -106,8 +106,21 @@ pub fn run(
             drop(w);
             (addr, key, Some(mnem), Some(path))
         }
+        ChainFamily::Solana if tier == Tier::Burner => {
+            let kp = chain::sol::generate_raw();
+            let addr = kp.address.clone();
+            let key = kp.private_key.clone();
+            drop(kp);
+            (addr, key, None, None)
+        }
         ChainFamily::Solana => {
-            return Err("Solana wallet generation not yet implemented.".to_string());
+            let w = chain::sol::generate_with_mnemonic()?;
+            let addr = w.address.clone();
+            let key = w.private_key.clone();
+            let mnem = w.mnemonic.clone();
+            let path = w.derivation_path.clone();
+            drop(w);
+            (addr, key, Some(mnem), Some(path))
         }
         ChainFamily::Bitcoin => {
             return Err("Bitcoin wallet generation not yet implemented.".to_string());

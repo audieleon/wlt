@@ -69,6 +69,14 @@ pub fn run() -> Result<(), String> {
 
 // ── App state ──────────────────────────────────────────────────────
 
+#[derive(PartialEq, Clone, Copy)]
+enum InputMode {
+    Normal,
+    Filter,
+    Note,
+    Tag,
+}
+
 struct App {
     /// All wallets loaded from the DB.
     wallets: Vec<WalletRow>,
@@ -78,12 +86,22 @@ struct App {
     list_state: ListState,
     /// Current filter text. Empty means show everything.
     filter: String,
-    /// True when the filter input box is active and capturing keys.
-    filter_active: bool,
+    /// Current input mode (drives key handling and which modal is shown).
+    input_mode: InputMode,
+    /// Buffer for note/tag input.
+    input_buffer: String,
     /// True when the help overlay is shown.
     show_help: bool,
     /// Detail data for the currently selected wallet (signers, journal, activity).
     detail: Option<WalletDetail>,
+    /// Transient status message displayed in the footer.
+    status: Option<(String, StatusKind)>,
+}
+
+#[derive(Clone, Copy)]
+enum StatusKind {
+    Ok,
+    Err,
 }
 
 impl App {
@@ -98,10 +116,39 @@ impl App {
             visible,
             list_state,
             filter: String::new(),
-            filter_active: false,
+            input_mode: InputMode::Normal,
+            input_buffer: String::new(),
             show_help: false,
             detail: None,
+            status: None,
         }
+    }
+
+    fn set_status_ok(&mut self, msg: impl Into<String>) {
+        self.status = Some((msg.into(), StatusKind::Ok));
+    }
+
+    fn set_status_err(&mut self, msg: impl Into<String>) {
+        self.status = Some((msg.into(), StatusKind::Err));
+    }
+
+    fn reload(&mut self, conn: &Connection) {
+        if let Ok(rows) = load_wallets(conn) {
+            self.wallets = rows;
+            // Try to keep the same wallet selected by name
+            let prior_name = self
+                .list_state
+                .selected()
+                .and_then(|i| self.visible.get(i))
+                .and_then(|wi| self.wallets.get(*wi).map(|w| w.name.clone()));
+            self.apply_filter();
+            if let Some(name) = prior_name {
+                if let Some(idx) = self.visible.iter().position(|&i| self.wallets[i].name == name) {
+                    self.list_state.select(Some(idx));
+                }
+            }
+        }
+        self.detail = None;
     }
 
     fn selected_wallet(&self) -> Option<&WalletRow> {
@@ -207,11 +254,13 @@ fn run_app<B: Backend>(
                     app.show_help = false;
                     continue;
                 }
-                if app.filter_active {
-                    if handle_filter_key(app, key) {
-                        return Ok(());
-                    }
-                } else if handle_normal_key(app, key) {
+                let quit = match app.input_mode {
+                    InputMode::Filter => handle_filter_key(app, key),
+                    InputMode::Note => handle_note_key(app, key, conn),
+                    InputMode::Tag => handle_tag_key(app, key, conn),
+                    InputMode::Normal => handle_normal_key(app, key, conn),
+                };
+                if quit {
                     return Ok(());
                 }
             }
@@ -220,7 +269,10 @@ fn run_app<B: Backend>(
 }
 
 /// Returns true if the app should quit.
-fn handle_normal_key(app: &mut App, key: KeyEvent) -> bool {
+fn handle_normal_key(app: &mut App, key: KeyEvent, conn: &Connection) -> bool {
+    // Clear status message on any keypress so it doesn't linger
+    app.status = None;
+
     match key.code {
         KeyCode::Char('q') | KeyCode::Esc => return true,
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
@@ -229,10 +281,32 @@ fn handle_normal_key(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Char('g') | KeyCode::Home => app.first(),
         KeyCode::Char('G') | KeyCode::End => app.last(),
         KeyCode::Char('/') => {
-            app.filter_active = true;
+            app.input_mode = InputMode::Filter;
         }
         KeyCode::Char('?') => {
             app.show_help = true;
+        }
+        // Mutation keys — only valid with a wallet selected
+        KeyCode::Char('n') => {
+            if app.selected_wallet().is_some() {
+                app.input_mode = InputMode::Note;
+                app.input_buffer.clear();
+            }
+        }
+        KeyCode::Char('t') => {
+            if app.selected_wallet().is_some() {
+                app.input_mode = InputMode::Tag;
+                app.input_buffer.clear();
+            }
+        }
+        KeyCode::Char('c') => {
+            mutate_status(app, conn, "compromised");
+        }
+        KeyCode::Char('r') => {
+            mutate_status(app, conn, "retired");
+        }
+        KeyCode::Char('a') => {
+            mutate_status(app, conn, "active");
         }
         _ => {}
     }
@@ -243,12 +317,12 @@ fn handle_normal_key(app: &mut App, key: KeyEvent) -> bool {
 fn handle_filter_key(app: &mut App, key: KeyEvent) -> bool {
     match key.code {
         KeyCode::Esc => {
-            app.filter_active = false;
+            app.input_mode = InputMode::Normal;
             app.filter.clear();
             app.apply_filter();
         }
         KeyCode::Enter => {
-            app.filter_active = false;
+            app.input_mode = InputMode::Normal;
         }
         KeyCode::Backspace => {
             app.filter.pop();
@@ -261,6 +335,161 @@ fn handle_filter_key(app: &mut App, key: KeyEvent) -> bool {
         _ => {}
     }
     false
+}
+
+fn handle_note_key(app: &mut App, key: KeyEvent, conn: &Connection) -> bool {
+    match key.code {
+        KeyCode::Esc => {
+            app.input_mode = InputMode::Normal;
+            app.input_buffer.clear();
+        }
+        KeyCode::Enter => {
+            let text = app.input_buffer.trim().to_string();
+            app.input_mode = InputMode::Normal;
+            app.input_buffer.clear();
+            if text.is_empty() {
+                return false;
+            }
+            let Some(wallet_name) = app.selected_wallet().map(|w| w.name.clone()) else {
+                return false;
+            };
+            match insert_journal_entry(conn, &wallet_name, &text) {
+                Ok(()) => {
+                    app.set_status_ok(format!("note added to {}", wallet_name));
+                    app.detail = None;
+                }
+                Err(e) => app.set_status_err(format!("note failed: {}", e)),
+            }
+        }
+        KeyCode::Backspace => {
+            app.input_buffer.pop();
+        }
+        KeyCode::Char(c) => {
+            app.input_buffer.push(c);
+        }
+        _ => {}
+    }
+    false
+}
+
+fn handle_tag_key(app: &mut App, key: KeyEvent, conn: &Connection) -> bool {
+    match key.code {
+        KeyCode::Esc => {
+            app.input_mode = InputMode::Normal;
+            app.input_buffer.clear();
+        }
+        KeyCode::Enter => {
+            let tag = app.input_buffer.trim().to_string();
+            app.input_mode = InputMode::Normal;
+            app.input_buffer.clear();
+            if tag.is_empty() {
+                return false;
+            }
+            if tag.contains(',') {
+                app.set_status_err("tags cannot contain commas");
+                return false;
+            }
+            let Some(wallet_name) = app.selected_wallet().map(|w| w.name.clone()) else {
+                return false;
+            };
+            match add_tag_to_wallet(conn, &wallet_name, &tag) {
+                Ok(added) => {
+                    if added {
+                        app.set_status_ok(format!("{} tagged {}", wallet_name, tag));
+                    } else {
+                        app.set_status_ok(format!("{} already tagged {}", wallet_name, tag));
+                    }
+                    app.reload(conn);
+                }
+                Err(e) => app.set_status_err(format!("tag failed: {}", e)),
+            }
+        }
+        KeyCode::Backspace => {
+            app.input_buffer.pop();
+        }
+        KeyCode::Char(c) => {
+            app.input_buffer.push(c);
+        }
+        _ => {}
+    }
+    false
+}
+
+fn mutate_status(app: &mut App, conn: &Connection, new_status: &str) {
+    let Some(wallet_name) = app.selected_wallet().map(|w| w.name.clone()) else {
+        return;
+    };
+    let current = app.selected_wallet().map(|w| w.status.clone()).unwrap_or_default();
+    if current == new_status {
+        app.set_status_err(format!("{} is already {}", wallet_name, new_status));
+        return;
+    }
+    match update_wallet_status(conn, &wallet_name, new_status) {
+        Ok(()) => {
+            app.set_status_ok(format!("{} → {}", wallet_name, new_status));
+            app.reload(conn);
+        }
+        Err(e) => app.set_status_err(format!("status change failed: {}", e)),
+    }
+}
+
+// ── DB mutation helpers ─────────────────────────────────────────────
+
+fn insert_journal_entry(conn: &Connection, wallet: &str, text: &str) -> Result<(), String> {
+    let today = chrono::Local::now().date_naive().to_string();
+    conn.execute(
+        "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
+         VALUES (?1, ?2, ?3, NULL, NULL)",
+        rusqlite::params![wallet, today, text],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// Returns true if the tag was newly added, false if it was already present.
+fn add_tag_to_wallet(conn: &Connection, wallet: &str, tag: &str) -> Result<bool, String> {
+    let current: String = conn
+        .query_row(
+            "SELECT tags FROM wallets WHERE name = ?1",
+            [wallet],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let mut tags: Vec<String> = current
+        .split(',')
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tags.iter().any(|t| t == tag) {
+        return Ok(false);
+    }
+    tags.push(tag.to_string());
+    let new_tags = tags.join(",");
+    let now = chrono::Local::now().to_rfc3339();
+    conn.execute(
+        "UPDATE wallets SET tags = ?1, updated_at = ?2 WHERE name = ?3",
+        rusqlite::params![new_tags, now, wallet],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+fn update_wallet_status(conn: &Connection, wallet: &str, new_status: &str) -> Result<(), String> {
+    let now = chrono::Local::now().to_rfc3339();
+    let today = chrono::Local::now().date_naive().to_string();
+    conn.execute(
+        "UPDATE wallets SET status = ?1, updated_at = ?2 WHERE name = ?3",
+        rusqlite::params![new_status, now, wallet],
+    )
+    .map_err(|e| e.to_string())?;
+    let journal_text = format!("Marked {} via TUI", new_status);
+    conn.execute(
+        "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
+         VALUES (?1, ?2, ?3, NULL, NULL)",
+        rusqlite::params![wallet, today, journal_text],
+    )
+    .ok();
+    Ok(())
 }
 
 // ── Rendering ──────────────────────────────────────────────────────
@@ -279,6 +508,10 @@ fn ui(f: &mut Frame, app: &App) {
     render_header(f, chunks[0], app);
     render_body(f, chunks[1], app);
     render_footer(f, chunks[2], app);
+
+    if matches!(app.input_mode, InputMode::Note | InputMode::Tag) {
+        render_input_modal(f, app);
+    }
 
     if app.show_help {
         render_help_overlay(f);
@@ -490,8 +723,26 @@ fn render_footer(f: &mut Frame, area: Rect, app: &App) {
     let hint_style = Style::default().fg(Color::DarkGray);
     let key_style = Style::default().fg(Color::Cyan);
 
-    let line = if app.filter_active {
-        Line::from(vec![
+    // Status message takes priority over hints
+    if let Some((msg, kind)) = &app.status {
+        let color = match kind {
+            StatusKind::Ok => Color::Green,
+            StatusKind::Err => Color::Red,
+        };
+        let icon = match kind {
+            StatusKind::Ok => "✓",
+            StatusKind::Err => "✗",
+        };
+        let line = Line::from(vec![
+            Span::styled(format!(" {} ", icon), Style::default().fg(color).add_modifier(Modifier::BOLD)),
+            Span::styled(msg.clone(), Style::default().fg(color)),
+        ]);
+        f.render_widget(Paragraph::new(line), area);
+        return;
+    }
+
+    let line = match app.input_mode {
+        InputMode::Filter => Line::from(vec![
             Span::styled(" filter: ", Style::default().fg(Color::Yellow)),
             Span::styled(&app.filter, Style::default().fg(Color::White)),
             Span::styled("_", Style::default().fg(Color::White).add_modifier(Modifier::SLOW_BLINK)),
@@ -500,24 +751,78 @@ fn render_footer(f: &mut Frame, area: Rect, app: &App) {
             Span::styled(" apply  ", hint_style),
             Span::styled("[esc]", key_style),
             Span::styled(" cancel", hint_style),
-        ])
-    } else {
-        Line::from(vec![
+        ]),
+        InputMode::Note | InputMode::Tag => {
+            // The text input box renders as a modal — footer shows submit/cancel hint
+            Line::from(vec![
+                Span::styled("[enter]", key_style),
+                Span::styled(" submit  ", hint_style),
+                Span::styled("[esc]", key_style),
+                Span::styled(" cancel", hint_style),
+            ])
+        }
+        InputMode::Normal => Line::from(vec![
             Span::styled(" j/k", key_style),
-            Span::styled(" navigate  ", hint_style),
+            Span::styled(" nav  ", hint_style),
             Span::styled("/", key_style),
             Span::styled(" filter  ", hint_style),
-            Span::styled("g/G", key_style),
-            Span::styled(" first/last  ", hint_style),
+            Span::styled("n", key_style),
+            Span::styled(" note  ", hint_style),
+            Span::styled("t", key_style),
+            Span::styled(" tag  ", hint_style),
+            Span::styled("c/r/a", key_style),
+            Span::styled(" status  ", hint_style),
             Span::styled("?", key_style),
             Span::styled(" help  ", hint_style),
             Span::styled("q", key_style),
             Span::styled(" quit", hint_style),
-        ])
+        ]),
     };
 
-    let footer = Paragraph::new(line);
-    f.render_widget(footer, area);
+    f.render_widget(Paragraph::new(line), area);
+}
+
+/// Render a centered text-input modal for note/tag input.
+fn render_input_modal(f: &mut Frame, app: &App) {
+    let title = match app.input_mode {
+        InputMode::Note => " Add Journal Note ",
+        InputMode::Tag => " Add Tag ",
+        _ => return,
+    };
+
+    let area = centered_rect(60, 20, f.size());
+    f.render_widget(Clear, area);
+
+    let wallet_name = app
+        .selected_wallet()
+        .map(|w| w.name.clone())
+        .unwrap_or_default();
+
+    let lines = vec![
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("  Wallet: ", Style::default().fg(Color::DarkGray)),
+            Span::styled(wallet_name, Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::raw("  > "),
+            Span::styled(&app.input_buffer, Style::default().fg(Color::White)),
+            Span::styled("_", Style::default().fg(Color::White).add_modifier(Modifier::SLOW_BLINK)),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            "  enter to submit  ·  esc to cancel",
+            Style::default().fg(Color::DarkGray),
+        )),
+    ];
+
+    let block = Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow));
+
+    f.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn render_help_overlay(f: &mut Frame) {
@@ -541,7 +846,13 @@ fn render_help_overlay(f: &mut Frame) {
         Line::from("    /            start filter input"),
         Line::from("    enter        apply filter"),
         Line::from("    esc          cancel filter"),
-        Line::from("    backspace    delete one char"),
+        Line::from(""),
+        Line::from("  Mutations (selected wallet)"),
+        Line::from("    n            add journal note"),
+        Line::from("    t            add tag"),
+        Line::from("    c            mark compromised"),
+        Line::from("    r            mark retired"),
+        Line::from("    a            mark active"),
         Line::from(""),
         Line::from("  Other"),
         Line::from("    ?            this help"),

@@ -1,0 +1,129 @@
+//! Solana key generation — Solana mainnet, devnet, and testnet share the
+//! same address format (base58 ed25519 pubkey).
+//!
+//! Two generation modes mirror chain/evm.rs:
+//!   - `generate_with_seed()` — BIP-39 mnemonic → Solana derivation path
+//!     m/44'/501'/0'/0' → ed25519 keypair. Used for hot/warm/vault wallets.
+//!   - `generate_raw()` — random keypair, no mnemonic. Burners.
+//!
+//! The "private key" stored in our system is the base58-encoded 64-byte
+//! secret (the standard format Phantom and other wallets use for export).
+
+use bip39::Mnemonic;
+use solana_sdk::{
+    derivation_path::DerivationPath,
+    signature::{Keypair, Signer},
+    signer::SeedDerivable,
+};
+use zeroize::Zeroize;
+
+/// A generated Solana wallet with mnemonic seed phrase.
+pub struct SolWalletWithSeed {
+    pub address: String,
+    pub private_key: String,
+    pub mnemonic: String,
+    pub derivation_path: String,
+}
+
+impl Drop for SolWalletWithSeed {
+    fn drop(&mut self) {
+        self.private_key.zeroize();
+        self.mnemonic.zeroize();
+    }
+}
+
+/// A generated Solana keypair without mnemonic (burners).
+pub struct SolKeypair {
+    pub address: String,
+    pub private_key: String,
+}
+
+impl Drop for SolKeypair {
+    fn drop(&mut self) {
+        self.private_key.zeroize();
+    }
+}
+
+/// Generate a new Solana wallet with a BIP-39 mnemonic.
+///
+/// Uses 24-word mnemonic (256 bits of entropy). The Phantom-compatible
+/// derivation path is m/44'/501'/0'/0'.
+pub fn generate_with_mnemonic() -> Result<SolWalletWithSeed, String> {
+    let mnemonic = Mnemonic::generate(24).map_err(|e| format!("mnemonic generation failed: {}", e))?;
+    let mnemonic_phrase = mnemonic.to_string();
+    let seed = mnemonic.to_seed("");
+
+    // Solana SDK derives directly from a seed via BIP-32 ed25519.
+    // The standard Phantom path is m/44'/501'/0'/0' (account=0, change=0).
+    let path = DerivationPath::new_bip44(Some(0), Some(0));
+    let keypair = Keypair::from_seed_and_derivation_path(&seed, Some(path))
+        .map_err(|e| format!("derivation failed: {}", e))?;
+
+    let address = keypair.pubkey().to_string();
+    let private_key = bs58::encode(keypair.to_bytes()).into_string();
+
+    Ok(SolWalletWithSeed {
+        address,
+        private_key,
+        mnemonic: mnemonic_phrase,
+        derivation_path: "m/44'/501'/0'/0'".to_string(),
+    })
+}
+
+/// Generate a raw Solana keypair without mnemonic (burners).
+pub fn generate_raw() -> SolKeypair {
+    let keypair = Keypair::new();
+    let address = keypair.pubkey().to_string();
+    let private_key = bs58::encode(keypair.to_bytes()).into_string();
+    SolKeypair {
+        address,
+        private_key,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_generates_valid_pubkey() {
+        let kp = generate_raw();
+        // Solana pubkeys are 32-44 chars in base58
+        assert!(kp.address.len() >= 32);
+        assert!(kp.address.len() <= 44);
+    }
+
+    #[test]
+    fn raw_generates_unique_keys() {
+        let kp1 = generate_raw();
+        let kp2 = generate_raw();
+        assert_ne!(kp1.address, kp2.address);
+    }
+
+    #[test]
+    fn raw_private_key_is_base58() {
+        let kp = generate_raw();
+        // Should decode without error and be 64 bytes
+        let decoded = bs58::decode(&kp.private_key).into_vec().unwrap();
+        assert_eq!(decoded.len(), 64);
+    }
+
+    #[test]
+    fn mnemonic_generates_24_words() {
+        let w = generate_with_mnemonic().unwrap();
+        assert_eq!(w.mnemonic.split_whitespace().count(), 24);
+    }
+
+    #[test]
+    fn mnemonic_generates_valid_pubkey() {
+        let w = generate_with_mnemonic().unwrap();
+        assert!(w.address.len() >= 32);
+        assert!(w.address.len() <= 44);
+    }
+
+    #[test]
+    fn mnemonic_uses_phantom_path() {
+        let w = generate_with_mnemonic().unwrap();
+        assert_eq!(w.derivation_path, "m/44'/501'/0'/0'");
+    }
+}

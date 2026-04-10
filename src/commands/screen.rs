@@ -281,7 +281,7 @@ fn print_wallet_header(w: &WalletSummary) {
 }
 
 fn print_ens_lookup(address: &str) {
-    use crate::chain::rpc_client;
+    use crate::chain::ens;
     use crate::store::rpc;
 
     let Some(eth_url) = rpc::resolve("eth") else {
@@ -293,33 +293,161 @@ fn print_ens_lookup(address: &str) {
         return;
     };
 
-    // Use ENS reverse resolver via eth_call
-    // The Universal Resolver address on mainnet is 0xce01f8eee7E479C928F8919abD53E553a36CeF67
-    // but doing reverse resolution properly requires multiple calls. For v1
-    // we use a simpler approach: query the public ENS reverse registrar.
-    //
-    // Simplest correct approach: encode the address as <addr>.addr.reverse,
-    // namehash it, and call resolver(node) on the ENS registry, then call
-    // name(node) on the resolver. That's 3 calls. For v1 just call the
-    // Etherscan-style reverse helper at the public ENS subgraph.
-    //
-    // To keep this simple, we'll call eth_blockNumber as a connectivity
-    // check and emit a placeholder. Real ENS reverse can be added when we
-    // import an ABI helper.
-    let _ = rpc_client::eth_block_number(&eth_url);
-    println!(
-        "  {:<14} {}",
-        "ENS:".dimmed(),
-        "reverse lookup not yet implemented".dimmed()
-    );
+    match ens::reverse_lookup(&eth_url, address) {
+        Ok(Some(result)) => {
+            let verified_marker = if result.verified {
+                "✓ verified".green().to_string()
+            } else {
+                "⚠ unverified — name may be spoofed".yellow().to_string()
+            };
+            println!(
+                "  {:<14} {} {}",
+                "ENS:".dimmed(),
+                result.name.cyan().bold(),
+                format!("({})", verified_marker).dimmed()
+            );
+        }
+        Ok(None) => {
+            println!(
+                "  {:<14} {}",
+                "ENS:".dimmed(),
+                "no reverse record set".dimmed()
+            );
+        }
+        Err(e) => {
+            println!(
+                "  {:<14} {} {}",
+                "ENS:".dimmed(),
+                "✗".red(),
+                format!("lookup failed: {}", e).dimmed()
+            );
+        }
+    }
 }
 
-fn print_sanctions_placeholder(_address: &str) {
-    println!(
-        "  {:<14} {}",
-        "Sanctions:".dimmed(),
-        "not yet implemented (configure chainalysis.api_key)".dimmed()
-    );
+fn print_sanctions_placeholder(address: &str) {
+    // Chainalysis Free Sanctions Screening API:
+    //   https://public.chainalysis.com/api/v1/address/<addr>
+    // Requires registration to obtain a free API key, passed as the
+    // X-API-Key header. Returns:
+    //   { "identifications": [ { "category": "sanctions", "name": "...", ... } ] }
+    // Empty identifications means clean.
+    //
+    // Get a key at https://go.chainalysis.com/free-sanctions-screening-api.html
+    // then configure it with: wlt config set chainalysis.api_key <KEY>
+
+    use crate::store::config;
+
+    let api_key = match config::resolve("chainalysis.api_key") {
+        Some(k) if !k.is_empty() => k,
+        _ => {
+            println!(
+                "  {:<14} {} no API key configured",
+                "Sanctions:".dimmed(),
+                "?".yellow()
+            );
+            println!(
+                "                  {}",
+                "wlt config set chainalysis.api_key <KEY>".dimmed()
+            );
+            println!(
+                "                  {}",
+                "https://go.chainalysis.com/free-sanctions-screening-api.html".dimmed()
+            );
+            return;
+        }
+    };
+
+    let url = format!("https://public.chainalysis.com/api/v1/address/{}", address);
+
+    let resp = match ureq::get(&url)
+        .timeout(std::time::Duration::from_secs(5))
+        .set("X-API-Key", &api_key)
+        .set("Accept", "application/json")
+        .call()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            println!(
+                "  {:<14} {} {}",
+                "Sanctions:".dimmed(),
+                "✗".red(),
+                format!("check failed: {}", e).dimmed()
+            );
+            return;
+        }
+    };
+
+    if resp.status() != 200 {
+        println!(
+            "  {:<14} {} HTTP {}",
+            "Sanctions:".dimmed(),
+            "✗".red(),
+            resp.status()
+        );
+        return;
+    }
+
+    let json: serde_json::Value = match resp.into_json() {
+        Ok(v) => v,
+        Err(e) => {
+            println!(
+                "  {:<14} {} bad response: {}",
+                "Sanctions:".dimmed(),
+                "✗".red(),
+                e
+            );
+            return;
+        }
+    };
+
+    let ids = json
+        .get("identifications")
+        .and_then(|v| v.as_array());
+
+    match ids {
+        Some(arr) if arr.is_empty() => {
+            println!(
+                "  {:<14} {} clean (Chainalysis public sanctions list)",
+                "Sanctions:".dimmed(),
+                "✓".green()
+            );
+        }
+        Some(arr) => {
+            println!(
+                "  {:<14} {} {} match{}",
+                "Sanctions:".dimmed(),
+                "✗".red().bold(),
+                arr.len(),
+                if arr.len() == 1 { "" } else { "es" }
+            );
+            for hit in arr {
+                let category = hit
+                    .get("category")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let name = hit
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unnamed");
+                let description = hit
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                println!("                  {} {}", category.red(), name.bold());
+                if !description.is_empty() {
+                    println!("                  {}", description.dimmed());
+                }
+            }
+        }
+        None => {
+            println!(
+                "  {:<14} {} unexpected response shape",
+                "Sanctions:".dimmed(),
+                "?".yellow()
+            );
+        }
+    }
 }
 
 fn print_explorer_links(address: &str, family: ChainFamily) {

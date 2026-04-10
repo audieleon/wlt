@@ -82,7 +82,9 @@ pub const CHAINS: &[Chain] = &[
         chain_id: Some(1),
         explorer: "https://etherscan.io/address/{address}",
         alchemy_network: Some("eth-mainnet"),
-        public_rpc: Some("https://cloudflare-eth.com"),
+        // publicnode.com is more reliable than cloudflare-eth.com which
+        // has been throttling/disabling endpoints. Both work without auth.
+        public_rpc: Some("https://ethereum-rpc.publicnode.com"),
     },
     Chain {
         id: "arb",
