@@ -84,14 +84,42 @@ enum Commands {
         #[arg(long)]
         chain: Option<String>,
     },
-    /// Lookup an address across wallets and contacts
-    Whois { address: String },
+    /// Lookup an address across wallets and contacts (alias for screen)
+    Whois {
+        target: String,
+        #[arg(long)]
+        ens: bool,
+        #[arg(long)]
+        open: bool,
+        #[arg(long)]
+        sanctions: bool,
+    },
     /// Show signer map for a multisig
     Signers { name: String },
-    /// Sanctions screening (Chainalysis)
+    /// Identify and assess a wallet, contact, or raw address
     Screen {
         /// Wallet name, contact name, or raw address
         target: String,
+        /// Reverse-resolve ENS for EVM addresses
+        #[arg(long)]
+        ens: bool,
+        /// Open primary explorer in browser
+        #[arg(long)]
+        open: bool,
+        /// Run Chainalysis sanctions check
+        #[arg(long)]
+        sanctions: bool,
+    },
+    /// Scan wallets for on-chain activity
+    Scan {
+        /// Specific wallet name (default: all)
+        name: Option<String>,
+        /// Limit scan to one chain
+        #[arg(long)]
+        chain: Option<String>,
+        /// Force tier-2 lookup even when nonce unchanged
+        #[arg(long)]
+        deep: bool,
     },
 
     // ── Wallet setup ────────────────────────────────────────────
@@ -345,52 +373,9 @@ fn main() {
 
     match cli.command {
         None => {
-            // Bare `wlt` — show summary with nag
-            if let Ok(conn) = store::local::init_db() {
-                let count: i64 = conn
-                    .query_row("SELECT COUNT(*) FROM wallets", [], |row| row.get(0))
-                    .unwrap_or(0);
-
-                if count == 0 {
-                    println!("wlt v{}", env!("CARGO_PKG_VERSION"));
-                    println!();
-                    println!("No wallets yet. Run `wlt create evm` to get started.");
-                } else {
-                    // Show summary by owner
-                    let mut stmt = conn
-                        .prepare(
-                            "SELECT owner, COUNT(*),
-                                    SUM(CASE WHEN status = 'compromised' THEN 1 ELSE 0 END)
-                             FROM wallets GROUP BY owner ORDER BY owner",
-                        )
-                        .unwrap();
-                    let rows: Vec<(String, i64, i64)> = stmt
-                        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-                        .unwrap()
-                        .filter_map(|r| r.ok())
-                        .collect();
-
-                    // TODO: add nag line from audit checks
-
-                    for (owner, total, compromised) in &rows {
-                        let comp_note = if *compromised > 0 {
-                            format!(" ({} compromised)", compromised)
-                        } else {
-                            String::new()
-                        };
-                        println!("{}: {} wallet{}{}", owner, total,
-                            if *total == 1 { "" } else { "s" }, comp_note);
-                    }
-                    println!();
-                    println!(
-                        "{} wallets total. `wlt ls` for full list.",
-                        rows.iter().map(|(_, c, _)| c).sum::<i64>()
-                    );
-                }
-            } else {
-                println!("wlt v{}", env!("CARGO_PKG_VERSION"));
-                println!();
-                println!("Run `wlt init` to get started.");
+            if let Err(e) = commands::dashboard::run() {
+                eprintln!("Error: {}", e);
+                std::process::exit(1);
             }
         }
         Some(cmd) => match cmd {
@@ -491,6 +476,34 @@ fn main() {
             }
             Commands::Activate { name } => {
                 if let Err(e) = commands::status::activate(&name) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Scan { name, chain, deep } => {
+                if let Err(e) = commands::scan::run(name, chain, deep) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Screen {
+                target,
+                ens,
+                open,
+                sanctions,
+            } => {
+                if let Err(e) = commands::screen::run(&target, ens, open, sanctions) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Whois {
+                target,
+                ens,
+                open,
+                sanctions,
+            } => {
+                if let Err(e) = commands::screen::run(&target, ens, open, sanctions) {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }

@@ -118,6 +118,17 @@ pub fn init_db() -> Result<Connection> {
             bw_item_id      TEXT
         );
 
+        CREATE TABLE IF NOT EXISTS wallet_activity (
+            wallet_name     TEXT NOT NULL REFERENCES wallets(name) ON DELETE CASCADE,
+            chain           TEXT NOT NULL,
+            last_nonce      INTEGER,
+            last_tx_hash    TEXT,
+            last_block      INTEGER,
+            last_tx_time    TEXT,
+            last_scanned    TEXT NOT NULL,
+            PRIMARY KEY (wallet_name, chain)
+        );
+
         CREATE INDEX IF NOT EXISTS idx_wallets_tier ON wallets(tier);
         CREATE INDEX IF NOT EXISTS idx_wallets_owner ON wallets(owner);
         CREATE INDEX IF NOT EXISTS idx_wallets_status ON wallets(status);
@@ -125,6 +136,7 @@ pub fn init_db() -> Result<Connection> {
         CREATE INDEX IF NOT EXISTS idx_signers_address ON signers(address);
         CREATE INDEX IF NOT EXISTS idx_journal_wallet ON journal(wallet_name);
         CREATE INDEX IF NOT EXISTS idx_contacts_address ON contacts(address);
+        CREATE INDEX IF NOT EXISTS idx_activity_scanned ON wallet_activity(last_scanned);
         ",
     )?;
 

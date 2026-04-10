@@ -100,6 +100,7 @@ pub fn run(new_machine: bool) -> Result<(), String> {
         let config = DeviceConfig {
             device_name: device_name.clone(),
             initialized_at: Local::now().date_naive(),
+            last_activity_seen_at: None,
         };
         local::write_device_config(&config)
             .map_err(|e| format!("Failed to write device config: {}", e))?;

@@ -175,4 +175,9 @@ pub struct Wallet {
 pub struct DeviceConfig {
     pub device_name: String,
     pub initialized_at: NaiveDate,
+    /// RFC3339 timestamp of when bare `wlt` last displayed activity.
+    /// Used to highlight rows in `wallet_activity` that are newer than
+    /// what the user has seen.
+    #[serde(default)]
+    pub last_activity_seen_at: Option<String>,
 }

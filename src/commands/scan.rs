@@ -1,0 +1,427 @@
+//! `wlt scan` — detect on-chain activity for tracked wallets.
+//!
+//! Two-tier scanning:
+//!   - Tier 1 (cheap): eth_getTransactionCount per (wallet, chain).
+//!     Detects outgoing activity. ~50ms per call. Works on every RPC.
+//!   - Tier 2 (rich):  alchemy_getAssetTransfers for full detail when
+//!     nonce moved or --deep was passed. Requires Alchemy endpoint.
+//!     Catches incoming transfers (which nonce alone misses).
+//!
+//! For Solana, getSignaturesForAddress is the equivalent of tier 1+2
+//! since one call returns the recent signature list.
+//!
+//! Results land in the `wallet_activity` table. The command does not
+//! display historical data — `wlt show <name>` does that.
+
+use chrono::Local;
+use colored::Colorize;
+use rusqlite::Connection;
+
+use crate::chain::registry::{self, Chain};
+use crate::chain::rpc_client::{self, TransferDirection};
+use crate::model::ChainFamily;
+use crate::store::{local, rpc};
+
+pub fn run(
+    name: Option<String>,
+    chain_filter: Option<String>,
+    deep: bool,
+) -> Result<(), String> {
+    let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
+
+    // Resolve target wallets
+    let wallets = load_target_wallets(&conn, name.as_deref())?;
+    if wallets.is_empty() {
+        eprintln!("No wallets to scan.");
+        return Ok(());
+    }
+
+    // Resolve target chains
+    let chains: Vec<&'static Chain> = match chain_filter.as_deref() {
+        Some(id) => vec![registry::validate(id)?],
+        None => registry::CHAINS.iter().collect(),
+    };
+
+    let mode = if deep { "deep" } else { "quick" };
+    println!(
+        "{} {} wallet{}, {} chain{} ({})",
+        "Scanning".bold(),
+        wallets.len(),
+        if wallets.len() == 1 { "" } else { "s" },
+        chains.len(),
+        if chains.len() == 1 { "" } else { "s" },
+        mode.dimmed()
+    );
+    println!();
+
+    let mut total_chains_active = 0;
+    let mut total_new_activity = 0;
+    let mut total_errors = 0;
+
+    for w in &wallets {
+        if w.status == "compromised" || w.status == "retired" {
+            // Don't scan dead wallets unless explicitly named
+            if name.is_none() {
+                continue;
+            }
+        }
+
+        let family = parse_family(&w.chain_family);
+        let mut chains_for_wallet: Vec<&Chain> = chains
+            .iter()
+            .copied()
+            .filter(|c| c.family == family)
+            .collect();
+        chains_for_wallet.sort_by_key(|c| c.id);
+
+        if chains_for_wallet.is_empty() {
+            continue;
+        }
+
+        println!("  {}", w.name.bold().cyan());
+
+        for chain in chains_for_wallet {
+            let Some(rpc_url) = rpc::resolve(chain.id) else {
+                // No RPC configured — quietly skip
+                continue;
+            };
+
+            match scan_one(&conn, w, chain, &rpc_url, deep) {
+                Ok(ScanResult::NoActivity) => {
+                    // Nothing to show — keep output tight
+                }
+                Ok(ScanResult::Existing { nonce }) => {
+                    println!(
+                        "    {:<14} {} {}",
+                        chain.id.dimmed(),
+                        format!("nonce {}", nonce).dimmed(),
+                        "(unchanged)".dimmed()
+                    );
+                    total_chains_active += 1;
+                }
+                Ok(ScanResult::New {
+                    old_nonce,
+                    new_nonce,
+                    detail,
+                }) => {
+                    let arrow = if old_nonce.is_some() {
+                        format!("{} → {}", old_nonce.unwrap_or(0), new_nonce)
+                    } else {
+                        format!("{}", new_nonce)
+                    };
+                    let detail_str = detail.unwrap_or_else(|| "no detail".to_string());
+                    println!(
+                        "    {:<14} {} {}",
+                        chain.id.green(),
+                        format!("nonce {}", arrow),
+                        format!("({})", detail_str).dimmed()
+                    );
+                    total_chains_active += 1;
+                    total_new_activity += 1;
+                }
+                Err(e) => {
+                    println!(
+                        "    {:<14} {} {}",
+                        chain.id.yellow(),
+                        "error:".yellow(),
+                        e.dimmed()
+                    );
+                    total_errors += 1;
+                }
+            }
+        }
+    }
+
+    println!();
+    println!(
+        "{} {} active chain{}, {} new tx, {} error{}",
+        "✓".green().bold(),
+        total_chains_active,
+        if total_chains_active == 1 { "" } else { "s" },
+        total_new_activity,
+        total_errors,
+        if total_errors == 1 { "" } else { "s" }
+    );
+
+    Ok(())
+}
+
+// ── Per-(wallet, chain) scan ─────────────────────────────────────────
+
+enum ScanResult {
+    /// Wallet has zero outgoing activity and we have no record.
+    NoActivity,
+    /// Existing record matches what we just queried — nothing to update.
+    Existing { nonce: u64 },
+    /// New activity detected.
+    New {
+        old_nonce: Option<u64>,
+        new_nonce: u64,
+        detail: Option<String>,
+    },
+}
+
+fn scan_one(
+    conn: &Connection,
+    wallet: &TargetWallet,
+    chain: &Chain,
+    rpc_url: &str,
+    deep: bool,
+) -> Result<ScanResult, String> {
+    let now = Local::now().to_rfc3339();
+
+    // Look up prior state
+    let prior: Option<(Option<i64>, Option<String>)> = conn
+        .query_row(
+            "SELECT last_nonce, last_tx_hash FROM wallet_activity
+             WHERE wallet_name = ?1 AND chain = ?2",
+            rusqlite::params![wallet.name, chain.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok();
+    let prior_nonce: Option<u64> = prior
+        .as_ref()
+        .and_then(|(n, _)| n.map(|v| v as u64));
+
+    match chain.family {
+        ChainFamily::Evm | ChainFamily::Bitcoin => {
+            // Tier 1: nonce probe
+            let new_nonce = rpc_client::eth_get_transaction_count(rpc_url, &wallet.address)?;
+
+            // Skip silent zero-activity if we've never seen this wallet here
+            if new_nonce == 0 && prior_nonce.is_none() {
+                return Ok(ScanResult::NoActivity);
+            }
+
+            // Update timestamp regardless
+            let unchanged = prior_nonce == Some(new_nonce);
+            if unchanged && !deep {
+                upsert_activity_minimal(conn, &wallet.name, chain.id, new_nonce, &now)?;
+                return Ok(ScanResult::Existing { nonce: new_nonce });
+            }
+
+            // Tier 2: rich detail (when supported)
+            let detail = if rpc_url.contains("alchemy.com") {
+                fetch_evm_detail(rpc_url, &wallet.address).ok()
+            } else {
+                None
+            };
+
+            let last_tx_hash = detail.as_ref().and_then(|d| d.last_hash.clone());
+            let last_block = detail.as_ref().and_then(|d| d.last_block);
+            upsert_activity(
+                conn,
+                &wallet.name,
+                chain.id,
+                Some(new_nonce as i64),
+                last_tx_hash.as_deref(),
+                last_block.map(|b| b as i64),
+                None,
+                &now,
+            )?;
+
+            Ok(ScanResult::New {
+                old_nonce: prior_nonce,
+                new_nonce,
+                detail: detail.map(|d| d.summary),
+            })
+        }
+        ChainFamily::Solana => {
+            let sigs = rpc_client::sol_get_signatures(rpc_url, &wallet.address)?;
+            if sigs.is_empty() {
+                if prior.is_none() {
+                    return Ok(ScanResult::NoActivity);
+                }
+                upsert_activity_minimal(conn, &wallet.name, chain.id, 0, &now)?;
+                return Ok(ScanResult::Existing { nonce: 0 });
+            }
+
+            let latest = &sigs[0];
+            let prior_hash = prior.as_ref().and_then(|(_, h)| h.clone());
+
+            let unchanged = prior_hash.as_deref() == Some(latest.signature.as_str());
+            if unchanged && !deep {
+                upsert_activity_minimal(conn, &wallet.name, chain.id, sigs.len() as u64, &now)?;
+                return Ok(ScanResult::Existing {
+                    nonce: sigs.len() as u64,
+                });
+            }
+
+            upsert_activity(
+                conn,
+                &wallet.name,
+                chain.id,
+                Some(sigs.len() as i64),
+                Some(&latest.signature),
+                Some(latest.slot as i64),
+                latest.block_time.map(|t| t.to_string()),
+                &now,
+            )?;
+
+            Ok(ScanResult::New {
+                old_nonce: prior_nonce,
+                new_nonce: sigs.len() as u64,
+                detail: Some(format!("slot {}", latest.slot)),
+            })
+        }
+    }
+}
+
+struct EvmDetail {
+    last_hash: Option<String>,
+    last_block: Option<u64>,
+    summary: String,
+}
+
+fn fetch_evm_detail(rpc_url: &str, address: &str) -> Result<EvmDetail, String> {
+    // Try outgoing first
+    let outgoing = rpc_client::alchemy_get_asset_transfers(
+        rpc_url,
+        address,
+        TransferDirection::From,
+        1,
+    )?;
+    let incoming = rpc_client::alchemy_get_asset_transfers(
+        rpc_url,
+        address,
+        TransferDirection::To,
+        1,
+    )?;
+
+    // Pick the most recent of the two
+    let latest = match (outgoing.first(), incoming.first()) {
+        (Some(o), Some(i)) => {
+            if o.block_num >= i.block_num {
+                Some((o, "out"))
+            } else {
+                Some((i, "in"))
+            }
+        }
+        (Some(o), None) => Some((o, "out")),
+        (None, Some(i)) => Some((i, "in")),
+        (None, None) => None,
+    };
+
+    let Some((tx, direction)) = latest else {
+        return Ok(EvmDetail {
+            last_hash: None,
+            last_block: None,
+            summary: "no transfers".to_string(),
+        });
+    };
+
+    let value_str = match (tx.value, tx.asset.as_deref()) {
+        (Some(v), Some(asset)) => format!("{} {}", v, asset),
+        (Some(v), None) => format!("{}", v),
+        _ => tx.category.clone(),
+    };
+
+    let summary = format!("{} {} block {}", direction, value_str, tx.block_num);
+
+    Ok(EvmDetail {
+        last_hash: Some(tx.hash.clone()),
+        last_block: Some(tx.block_num),
+        summary,
+    })
+}
+
+// ── DB helpers ───────────────────────────────────────────────────────
+
+fn upsert_activity(
+    conn: &Connection,
+    wallet_name: &str,
+    chain_id: &str,
+    nonce: Option<i64>,
+    tx_hash: Option<&str>,
+    block: Option<i64>,
+    tx_time: Option<String>,
+    scanned_at: &str,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO wallet_activity (
+            wallet_name, chain, last_nonce, last_tx_hash, last_block, last_tx_time, last_scanned
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        ON CONFLICT(wallet_name, chain) DO UPDATE SET
+            last_nonce   = excluded.last_nonce,
+            last_tx_hash = COALESCE(excluded.last_tx_hash, wallet_activity.last_tx_hash),
+            last_block   = COALESCE(excluded.last_block,   wallet_activity.last_block),
+            last_tx_time = COALESCE(excluded.last_tx_time, wallet_activity.last_tx_time),
+            last_scanned = excluded.last_scanned",
+        rusqlite::params![wallet_name, chain_id, nonce, tx_hash, block, tx_time, scanned_at],
+    )
+    .map_err(|e| format!("Failed to upsert activity: {}", e))?;
+    Ok(())
+}
+
+fn upsert_activity_minimal(
+    conn: &Connection,
+    wallet_name: &str,
+    chain_id: &str,
+    nonce: u64,
+    scanned_at: &str,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO wallet_activity (wallet_name, chain, last_nonce, last_scanned)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(wallet_name, chain) DO UPDATE SET
+            last_nonce = excluded.last_nonce,
+            last_scanned = excluded.last_scanned",
+        rusqlite::params![wallet_name, chain_id, nonce as i64, scanned_at],
+    )
+    .map_err(|e| format!("Failed to upsert activity: {}", e))?;
+    Ok(())
+}
+
+// ── Wallet loader ────────────────────────────────────────────────────
+
+struct TargetWallet {
+    name: String,
+    address: String,
+    chain_family: String,
+    status: String,
+}
+
+fn load_target_wallets(conn: &Connection, name: Option<&str>) -> Result<Vec<TargetWallet>, String> {
+    let query = match name {
+        Some(_) => "SELECT name, address, chain_family, status FROM wallets WHERE name = ?1",
+        None => "SELECT name, address, chain_family, status FROM wallets ORDER BY owner, name",
+    };
+
+    let mut stmt = conn
+        .prepare(query)
+        .map_err(|e| format!("Query error: {}", e))?;
+
+    let rows = if let Some(n) = name {
+        stmt.query_map([n], row_to_target)
+            .map_err(|e| format!("Query error: {}", e))?
+            .filter_map(|r| r.ok())
+            .collect::<Vec<_>>()
+    } else {
+        stmt.query_map([], row_to_target)
+            .map_err(|e| format!("Query error: {}", e))?
+            .filter_map(|r| r.ok())
+            .collect::<Vec<_>>()
+    };
+
+    if rows.is_empty() && name.is_some() {
+        return Err(format!("Wallet '{}' not found.", name.unwrap()));
+    }
+    Ok(rows)
+}
+
+fn row_to_target(row: &rusqlite::Row) -> rusqlite::Result<TargetWallet> {
+    Ok(TargetWallet {
+        name: row.get(0)?,
+        address: row.get(1)?,
+        chain_family: row.get(2)?,
+        status: row.get(3)?,
+    })
+}
+
+fn parse_family(s: &str) -> ChainFamily {
+    match s {
+        "solana" => ChainFamily::Solana,
+        "bitcoin" => ChainFamily::Bitcoin,
+        _ => ChainFamily::Evm,
+    }
+}

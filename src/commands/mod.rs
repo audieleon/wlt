@@ -1,11 +1,14 @@
 pub mod config;
 pub mod create;
+pub mod dashboard;
 pub mod init;
 pub mod ls;
 pub mod note;
 pub mod notes;
 pub mod register;
 pub mod rpc;
+pub mod scan;
+pub mod screen;
 pub mod show;
 pub mod status;
 pub mod sync;
