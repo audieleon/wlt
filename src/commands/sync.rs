@@ -397,8 +397,19 @@ fn push_to_bitwarden(session: &str) -> Result<(), String> {
 }
 
 fn build_bw_item(wallet: &Wallet, folder_id: &str) -> bw::BwItem {
-    let notes = format::to_bitwarden_notes(wallet);
+    build_bw_item_with_key(wallet, folder_id, None)
+}
 
+/// Build a Bitwarden item with an optional private key in the password
+/// field. Used by `wlt key import` and `wlt create burner` to push the
+/// key to Bitwarden synchronously during the import flow — the key
+/// must reach Bitwarden BEFORE it gets zeroized in memory.
+fn build_bw_item_with_key(
+    wallet: &Wallet,
+    folder_id: &str,
+    private_key: Option<String>,
+) -> bw::BwItem {
+    let notes = format::to_bitwarden_notes(wallet);
     let uri = explorer_uri(&wallet.chain_family, &wallet.address);
 
     bw::BwItem {
@@ -411,12 +422,68 @@ fn build_bw_item(wallet: &Wallet, folder_id: &str) -> bw::BwItem {
         notes: Some(notes),
         login: Some(bw::BwLogin {
             username: Some(wallet.address.clone()),
-            password: None, // private keys are never written by sync; key import handles them
+            password: private_key,
             uris: uri.map(|u| vec![bw::BwUri { uri: u }]),
         }),
         reprompt: 0,
         favorite: false,
     }
+}
+
+/// Public helper for the import/create flow: push a wallet to Bitwarden
+/// immediately with a private key in the password field, then record
+/// the new bw_item_id back into the local DB.
+///
+/// This is the synchronous-write counterpart to the deferred sync flow.
+/// `wlt key import` and `wlt create burner` use this so the key never
+/// lives only in memory waiting for a future sync.
+///
+/// Requires `BW_SESSION` to be set; returns an error if not.
+pub fn push_wallet_with_key(
+    wallet: &Wallet,
+    private_key: String,
+) -> Result<(), String> {
+    let session = std::env::var("BW_SESSION").map_err(|_| {
+        "BW_SESSION not set. To store the key in Bitwarden, run: \
+         export BW_SESSION=$(bw unlock --raw) and try again"
+            .to_string()
+    })?;
+    if session.is_empty() {
+        return Err(
+            "BW_SESSION is empty. Run: export BW_SESSION=$(bw unlock --raw)".to_string(),
+        );
+    }
+    if bw::get_status() != bw::BwStatus::Unlocked {
+        return Err(
+            "Bitwarden vault is locked. Run: export BW_SESSION=$(bw unlock --raw)".to_string(),
+        );
+    }
+
+    // Find or create the target folder
+    let folder_name = format!("Wallets/{}", capitalize(&wallet.owner));
+    let existing_folders = bw::list_folders(&session, "Wallets/").unwrap_or_default();
+    let folder_id = match existing_folders.iter().find(|f| f.name == folder_name) {
+        Some(f) => f.id.clone(),
+        None => bw::create_folder(&session, &folder_name)?,
+    };
+
+    // Build the item with the key in password
+    let item = build_bw_item_with_key(wallet, &folder_id, Some(private_key));
+    let new_id = bw::create_item(&session, &item)?;
+
+    // Record the bw_item_id locally so the next sync updates instead
+    // of duplicating
+    let conn = crate::util::db()?;
+    conn.execute(
+        "UPDATE wallets SET bw_item_id = ?1, bw_folder_id = ?2 WHERE name = ?3",
+        rusqlite::params![new_id, folder_id, wallet.name],
+    )
+    .map_err(|e| format!("Failed to record bw_item_id: {}", e))?;
+
+    // Trigger remote sync so other devices see the new item
+    bw::sync_vault(&session).ok();
+
+    Ok(())
 }
 
 fn explorer_uri(chain: &ChainFamily, address: &str) -> Option<String> {

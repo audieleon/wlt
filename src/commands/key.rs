@@ -100,7 +100,9 @@ pub fn import() -> Result<(), String> {
     let owner = prompt::ask("Owner", Some("personal"));
     crate::util::validate_owner(&owner)?;
 
-    // Step 4: Key disposition
+    // Step 4: Key disposition. If the user picks Bitwarden, we need
+    // to verify BW_SESSION is set BEFORE saving the wallet record so we
+    // can fail loudly without leaving an inconsistent state.
     let disposition = prompt::ask_key_disposition();
     let key_storage = match disposition {
         prompt::KeyDisposition::Software => KeyStorage::Software,
@@ -112,10 +114,23 @@ pub fn import() -> Result<(), String> {
             }
         }
         prompt::KeyDisposition::Bitwarden => {
-            println!(
-                "{}",
-                "Key will be stored in Bitwarden on next `wlt sync`.".dimmed()
-            );
+            // Fail fast if BW isn't unlocked. We'd rather error here than
+            // save a wallet record with key_storage=bitwarden and then
+            // discover at push time that we have nothing to push.
+            if std::env::var("BW_SESSION")
+                .map(|s| s.is_empty())
+                .unwrap_or(true)
+            {
+                private_key.zeroize();
+                if let Some(ref mut m) = mnemonic {
+                    m.zeroize();
+                }
+                return Err(
+                    "Storing the key in Bitwarden requires an unlocked vault. \
+                     Run: export BW_SESSION=$(bw unlock --raw) and try again."
+                        .to_string(),
+                );
+            }
             KeyStorage::Bitwarden
         }
     };
@@ -176,7 +191,53 @@ pub fn import() -> Result<(), String> {
     )
     .map_err(|e| format!("Failed to insert journal entry: {}", e))?;
 
-    // Step 6: Wipe secrets from memory
+    // Step 6: If the user picked Bitwarden storage, push the key NOW
+    // before zeroizing. This is the critical fix for the bug where
+    // keys were lost between import and a future sync.
+    let bw_pushed = if key_storage == KeyStorage::Bitwarden {
+        // Build a Wallet struct in memory just for the push helper.
+        // This is a minimal version with the fields the BW serializer needs.
+        use crate::model::{ChainFamily, Origin, Status, WalletType};
+        let wallet = crate::model::Wallet {
+            name: name.clone(),
+            tier,
+            wallet_type: WalletType::Eoa,
+            chain_family: ChainFamily::Evm,
+            chains_deployed: Vec::new(),
+            chains_planned: Vec::new(),
+            address: address.clone(),
+            owner: owner.clone(),
+            status: Status::Active,
+            origin: Origin::Imported,
+            key_storage,
+            threshold: None,
+            signers: Vec::new(),
+            identities: Vec::new(),
+            tags: Vec::new(),
+            journal: Vec::new(),
+            created: today,
+            last_audit: Some(today),
+            seed_ref: None,
+            env_var: None,
+            accept_risk: None,
+        };
+        match crate::commands::sync::push_wallet_with_key(&wallet, private_key.clone()) {
+            Ok(()) => true,
+            Err(e) => {
+                // Wipe secrets before returning the error
+                private_key.zeroize();
+                address.zeroize();
+                if let Some(ref mut m) = mnemonic {
+                    m.zeroize();
+                }
+                return Err(format!("Failed to push key to Bitwarden: {}", e));
+            }
+        }
+    } else {
+        false
+    };
+
+    // Step 7: Wipe secrets from memory
     private_key.zeroize();
     address.zeroize();
     if let Some(ref mut m) = mnemonic {
@@ -185,7 +246,14 @@ pub fn import() -> Result<(), String> {
 
     println!();
     println!("{} {} imported", "✓".green().bold(), name.bold());
-    crate::util::print_sync_hint();
+    if bw_pushed {
+        println!(
+            "{}",
+            "  Key written to Bitwarden in the password field.".dimmed()
+        );
+    } else {
+        crate::util::print_sync_hint();
+    }
 
     Ok(())
 }

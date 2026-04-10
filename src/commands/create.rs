@@ -135,7 +135,24 @@ pub fn run(
 
     // Step 6: Handle key based on tier
     let (key_storage, env_var) = if tier == Tier::Burner {
-        // Burner flow — store in Bitwarden
+        // Burner flow — store in Bitwarden. Validate BW_SESSION up
+        // front so we fail loudly before generating any state if the
+        // vault isn't unlocked.
+        if std::env::var("BW_SESSION")
+            .map(|s| s.is_empty())
+            .unwrap_or(true)
+        {
+            private_key.zeroize();
+            if let Some(ref mut m) = mnemonic {
+                m.zeroize();
+            }
+            return Err(
+                "Burner wallets store their key in Bitwarden, which requires \
+                 an unlocked vault. Run: export BW_SESSION=$(bw unlock --raw) \
+                 and try again."
+                    .to_string(),
+            );
+        }
         println!();
         println!(
             "{}",
@@ -158,13 +175,6 @@ pub fn run(
             Some(env_name)
         };
 
-        // TODO: Push to Bitwarden when sync is wired up
-        println!();
-        println!(
-            "{}",
-            "Key will be stored in Bitwarden on next `wlt sync`.".dimmed()
-        );
-
         (KeyStorage::Bitwarden, env_var)
     } else {
         // Non-burner flow — display mnemonic + key once, ask disposition
@@ -179,22 +189,26 @@ pub fn run(
             KeyDisposition::Physical => KeyStorage::SeedOnly,
             KeyDisposition::Bitwarden => {
                 // They chose to store it even though it's not a burner
-                println!(
-                    "{}",
-                    "Key will be stored in Bitwarden on next `wlt sync`.".dimmed()
-                );
+                if std::env::var("BW_SESSION")
+                    .map(|s| s.is_empty())
+                    .unwrap_or(true)
+                {
+                    private_key.zeroize();
+                    if let Some(ref mut m) = mnemonic {
+                        m.zeroize();
+                    }
+                    return Err(
+                        "Storing the key in Bitwarden requires an unlocked vault. \
+                         Run: export BW_SESSION=$(bw unlock --raw) and try again."
+                            .to_string(),
+                    );
+                }
                 KeyStorage::Bitwarden
             }
         };
 
         (key_storage, None)
     };
-
-    // Zeroize secrets now — we're done with them
-    private_key.zeroize();
-    if let Some(ref mut m) = mnemonic {
-        m.zeroize();
-    }
 
     // Step 7: Wallet software and device (for non-burner)
     let (software, device) = if tier != Tier::Burner && key_storage == KeyStorage::Software {
@@ -245,14 +259,46 @@ pub fn run(
     // Save to local DB
     save_wallet_to_db(&wallet, software.as_deref(), device.as_deref())?;
 
+    // If the key needs to live in Bitwarden, push it NOW with the
+    // private key in the password field, before zeroizing. This is
+    // the critical fix for the bug where burner keys were lost
+    // between create and a future sync that would never have a key
+    // to push.
+    let bw_pushed = if wallet.key_storage == KeyStorage::Bitwarden {
+        match crate::commands::sync::push_wallet_with_key(&wallet, private_key.clone()) {
+            Ok(()) => true,
+            Err(e) => {
+                private_key.zeroize();
+                if let Some(ref mut m) = mnemonic {
+                    m.zeroize();
+                }
+                return Err(format!("Failed to push key to Bitwarden: {}", e));
+            }
+        }
+    } else {
+        false
+    };
+
+    // Zeroize secrets now — we're done with them
+    private_key.zeroize();
+    if let Some(ref mut m) = mnemonic {
+        m.zeroize();
+    }
+
     println!();
     println!("{}", format!("✓ {} created", name).green().bold());
     println!("  Address: {}", address);
     if let Some(ref sw) = software {
         println!("  Software: {}", sw);
     }
-    println!();
-    println!("{}", "Run `wlt sync` to push to Bitwarden.".dimmed());
+    if bw_pushed {
+        println!(
+            "{}",
+            "  Key written to Bitwarden in the password field.".dimmed()
+        );
+    } else {
+        crate::util::print_sync_hint();
+    }
 
     Ok(())
 }
