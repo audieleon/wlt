@@ -3,6 +3,7 @@
 use colored::Colorize;
 
 use crate::store::local;
+use crate::term;
 
 pub fn run(name: &str) -> Result<(), String> {
     let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
@@ -113,8 +114,14 @@ pub fn run(name: &str) -> Result<(), String> {
     println!("  {}  {}", wallet.name.bold(), status_icon);
     println!();
 
-    // Core info
-    println!("  {:<16} {}", "Address:".dimmed(), wallet.address.cyan());
+    // Core info — address is a clickable link to its primary explorer
+    let primary_explorer = match wallet.chain_family.as_str() {
+        "solana" => format!("https://solscan.io/account/{}", wallet.address),
+        "bitcoin" => format!("https://mempool.space/address/{}", wallet.address),
+        _ => format!("https://etherscan.io/address/{}", wallet.address),
+    };
+    let addr_link = term::hyperlink(&wallet.address, &primary_explorer);
+    println!("  {:<16} {}", "Address:".dimmed(), addr_link.cyan());
     println!("  {:<16} {}", "Tier:".dimmed(), format_tier(&wallet.tier));
     println!("  {:<16} {}", "Type:".dimmed(), format_type(&wallet.wallet_type));
     println!("  {:<16} {}", "Chain:".dimmed(), wallet.chain_family);
@@ -147,59 +154,36 @@ pub fn run(name: &str) -> Result<(), String> {
         println!("  {:<16} {}", "Risk accepted:".dimmed(), risk.yellow());
     }
 
-    // Explorer links
+    // Explorer links — each URL is a clickable hyperlink in supporting terminals
     println!();
     println!("  {}", "Explorers:".dimmed());
+    let print_link = |label: &str, url: String| {
+        println!("    {} {}", format!("{}:", label).dimmed(), term::hyperlink(&url, &url).cyan());
+    };
     if wallet.chain_family == "evm" {
-        println!(
-            "    {}  https://etherscan.io/address/{}",
-            "eth:".dimmed(),
-            wallet.address
-        );
+        print_link("eth", format!("https://etherscan.io/address/{}", wallet.address));
         if wallet.chains_deployed.contains("avax") {
-            println!(
-                "    {} https://snowtrace.io/address/{}",
-                "avax:".dimmed(),
-                wallet.address
-            );
+            print_link("avax", format!("https://snowtrace.io/address/{}", wallet.address));
         }
         if wallet.chains_deployed.contains("base") {
-            println!(
-                "    {} https://basescan.org/address/{}",
-                "base:".dimmed(),
-                wallet.address
-            );
+            print_link("base", format!("https://basescan.org/address/{}", wallet.address));
         }
         if wallet.chains_deployed.contains("arb") {
-            println!(
-                "    {}  https://arbiscan.io/address/{}",
-                "arb:".dimmed(),
-                wallet.address
-            );
+            print_link("arb", format!("https://arbiscan.io/address/{}", wallet.address));
         }
     } else if wallet.chain_family == "solana" {
-        println!(
-            "    {}  https://solscan.io/account/{}",
-            "sol:".dimmed(),
-            wallet.address
-        );
+        print_link("sol", format!("https://solscan.io/account/{}", wallet.address));
     }
 
     // Multisig UI link
     if wallet.wallet_type == "safe" {
+        let url = format!("https://app.safe.global/eth:{}", wallet.address);
         println!();
-        println!(
-            "  {:<16} https://app.safe.global/eth:{}",
-            "Safe UI:".dimmed(),
-            wallet.address
-        );
+        println!("  {:<16} {}", "Safe UI:".dimmed(), term::hyperlink(&url, &url).cyan());
     } else if wallet.wallet_type == "squads" {
+        let url = format!("https://v4.squads.so/squad/{}", wallet.address);
         println!();
-        println!(
-            "  {:<16} https://v4.squads.so/squad/{}",
-            "Squads UI:".dimmed(),
-            wallet.address
-        );
+        println!("  {:<16} {}", "Squads UI:".dimmed(), term::hyperlink(&url, &url).cyan());
     }
 
     // Signers
@@ -242,7 +226,9 @@ pub fn run(name: &str) -> Result<(), String> {
             let mut line = format!("    {} | {}", entry.date.dimmed(), entry.text);
             if let Some(ref tx) = entry.tx_hash {
                 let chain = entry.tx_chain.as_deref().unwrap_or("eth");
-                line = format!("{}\n         tx: {}", line, format_tx_link(tx, chain).dimmed());
+                let url = format_tx_link(tx, chain);
+                let link = term::hyperlink(tx, &url);
+                line = format!("{}\n         tx: {}", line, link.dimmed());
             }
             println!("{}", line);
         }

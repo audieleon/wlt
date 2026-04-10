@@ -18,6 +18,7 @@ use rusqlite::Connection;
 use crate::chain::registry;
 use crate::model::ChainFamily;
 use crate::store::local;
+use crate::term;
 
 pub fn run(target: &str, ens: bool, open_browser: bool, sanctions: bool) -> Result<(), String> {
     let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
@@ -124,16 +125,18 @@ fn screen_wallet(
     }
     print_explorer_links(&w.address, family.clone());
     if w.wallet_type == "safe" {
+        let url = format!("https://app.safe.global/eth:{}", w.address);
         println!(
             "  {:<14} {}",
             "Safe UI:".dimmed(),
-            format!("https://app.safe.global/eth:{}", w.address).cyan()
+            term::hyperlink(&url, &url).cyan()
         );
     } else if w.wallet_type == "squads" {
+        let url = format!("https://v4.squads.so/squad/{}", w.address);
         println!(
             "  {:<14} {}",
             "Squads UI:".dimmed(),
-            format!("https://v4.squads.so/squad/{}", w.address).cyan()
+            term::hyperlink(&url, &url).cyan()
         );
     }
 
@@ -157,7 +160,8 @@ fn screen_address(
     open_browser: bool,
     sanctions: bool,
 ) -> Result<(), String> {
-    println!("  {}", address.bold());
+    let primary_url = primary_explorer_url(address, family.clone());
+    println!("  {}", term::hyperlink(address, &primary_url).bold());
     println!();
 
     // Local lookup
@@ -257,7 +261,11 @@ fn print_wallet_header(w: &WalletSummary) {
     };
 
     println!("  {} {}", w.name.bold(), status_label);
-    println!("  {}", w.address.cyan());
+    let primary_url = match w.chain_family.as_str() {
+        "solana" => format!("https://solscan.io/account/{}", w.address),
+        _ => format!("https://etherscan.io/address/{}", w.address),
+    };
+    println!("  {}", term::hyperlink(&w.address, &primary_url).cyan());
     println!();
 
     let mut details = vec![
@@ -317,42 +325,29 @@ fn print_sanctions_placeholder(_address: &str) {
 fn print_explorer_links(address: &str, family: ChainFamily) {
     println!("  {}", "Look up online:".dimmed());
 
+    let print = |label: &str, url: String| {
+        println!(
+            "    {:<10} {}",
+            format!("{}:", label).dimmed(),
+            term::hyperlink(&url, &url).cyan()
+        );
+    };
+
     match family {
         ChainFamily::Evm => {
-            // Pull the standard set of EVM explorers from the registry
             for chain in registry::CHAINS.iter().filter(|c| c.family == ChainFamily::Evm && !c.testnet) {
-                println!(
-                    "    {:<10} {}",
-                    format!("{}:", chain.id).dimmed(),
-                    chain.address_url(address).cyan()
-                );
+                print(chain.id, chain.address_url(address));
             }
-            println!(
-                "    {:<10} {}",
-                "debank:".dimmed(),
-                format!("https://debank.com/profile/{}", address).cyan()
-            );
-            println!(
-                "    {:<10} {}",
-                "revoke:".dimmed(),
-                format!("https://revoke.cash/address/{}", address).cyan()
-            );
+            print("debank", format!("https://debank.com/profile/{}", address));
+            print("revoke", format!("https://revoke.cash/address/{}", address));
         }
         ChainFamily::Solana => {
             for chain in registry::CHAINS.iter().filter(|c| c.family == ChainFamily::Solana) {
-                println!(
-                    "    {:<10} {}",
-                    format!("{}:", chain.id).dimmed(),
-                    chain.address_url(address).cyan()
-                );
+                print(chain.id, chain.address_url(address));
             }
         }
         ChainFamily::Bitcoin => {
-            println!(
-                "    {:<10} {}",
-                "btc:".dimmed(),
-                format!("https://mempool.space/address/{}", address).cyan()
-            );
+            print("btc", format!("https://mempool.space/address/{}", address));
         }
     }
 }

@@ -4,6 +4,7 @@ mod format;
 mod model;
 mod prompt;
 mod store;
+mod term;
 
 use clap::{Parser, Subcommand};
 
