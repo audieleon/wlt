@@ -172,7 +172,12 @@ enum Commands {
     /// Retire a burner and create a fresh replacement
     Replace { name: String },
     /// Remove a wallet from tracking
-    Rm { name: String },
+    Rm {
+        name: String,
+        /// Skip the confirmation prompt
+        #[arg(long, short)]
+        yes: bool,
+    },
 
     // ── Keys ────────────────────────────────────────────────────
     /// Key management
@@ -482,6 +487,59 @@ fn main() {
             }
             Commands::Scan { name, chain, deep } => {
                 if let Err(e) = commands::scan::run(name, chain, deep) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Update {
+                name,
+                tier,
+                owner,
+                device,
+                software,
+                seed_ref,
+                env_var,
+                accept_risk,
+            } => {
+                if let Err(e) = commands::update::run(
+                    &name,
+                    tier,
+                    owner,
+                    device,
+                    software,
+                    seed_ref,
+                    env_var,
+                    accept_risk,
+                ) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Rm { name, yes } => {
+                if let Err(e) = commands::rm::run(&name, yes) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Tag { name, tag } => {
+                if let Err(e) = commands::tag::add(&name, &tag) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Untag { name, tag } => {
+                if let Err(e) = commands::tag::remove(&name, &tag) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Key { action } => {
+                let result = match action {
+                    KeyAction::Import => commands::key::import(),
+                    KeyAction::Store { name } => commands::key::store(&name),
+                    KeyAction::Check { name } => commands::key::check(name),
+                };
+                if let Err(e) = result {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }

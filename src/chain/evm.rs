@@ -80,6 +80,57 @@ pub fn generate_raw() -> EvmKeypair {
     }
 }
 
+/// Derive an EVM wallet from an existing BIP-39 mnemonic phrase.
+/// Uses the standard m/44'/60'/0'/0/0 derivation path.
+pub fn from_mnemonic(phrase: &str) -> Result<EvmWalletWithSeed, String> {
+    let mnemonic = Mnemonic::parse(phrase.trim())
+        .map_err(|e| format!("Invalid mnemonic: {}", e))?;
+    let mnemonic_phrase = mnemonic.to_string();
+
+    let seed = mnemonic.to_seed("");
+    let path: DerivationPath = "m/44'/60'/0'/0/0"
+        .parse()
+        .map_err(|e| format!("Invalid derivation path: {}", e))?;
+    let child_xprv = bip32::XPrv::derive_from_path(seed, &path)
+        .map_err(|e| format!("Derivation failed: {}", e))?;
+
+    let signing_key = SigningKey::from_bytes(&child_xprv.private_key().to_bytes().into())
+        .map_err(|e| format!("Invalid derived key: {}", e))?;
+
+    let address = address_from_signing_key(&signing_key);
+    let private_hex = format!("0x{}", hex::encode(child_xprv.private_key().to_bytes()));
+
+    Ok(EvmWalletWithSeed {
+        address,
+        private_key: private_hex,
+        mnemonic: mnemonic_phrase,
+        derivation_path: "m/44'/60'/0'/0/0".to_string(),
+    })
+}
+
+/// Derive an EVM keypair from an existing private key (hex string).
+/// Accepts with or without 0x prefix.
+pub fn from_private_key(hex_str: &str) -> Result<EvmKeypair, String> {
+    let cleaned = hex_str.trim().strip_prefix("0x").unwrap_or(hex_str.trim());
+    if cleaned.len() != 64 {
+        return Err(format!(
+            "Invalid private key length: expected 64 hex chars (got {})",
+            cleaned.len()
+        ));
+    }
+    let bytes = hex::decode(cleaned).map_err(|e| format!("Invalid hex: {}", e))?;
+    let signing_key = SigningKey::from_bytes(bytes.as_slice().into())
+        .map_err(|e| format!("Invalid private key: {}", e))?;
+
+    let address = address_from_signing_key(&signing_key);
+    let private_hex = format!("0x{}", hex::encode(signing_key.to_bytes()));
+
+    Ok(EvmKeypair {
+        address,
+        private_key: private_hex,
+    })
+}
+
 /// Derive checksummed address from a signing key.
 fn address_from_signing_key(signing_key: &SigningKey) -> String {
     let verifying_key = signing_key.verifying_key();
@@ -205,5 +256,58 @@ mod tests {
         let addr = hex::decode("5aaeb6053f3e94c9b9a09f33669435e7ef1beaed").unwrap();
         let checksummed = checksum_address(&addr);
         assert_eq!(checksummed, "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed");
+    }
+
+    #[test]
+    fn from_mnemonic_round_trips() {
+        // Generate, then re-derive from the phrase, must produce same address.
+        let original = generate_with_mnemonic();
+        let rederived = from_mnemonic(&original.mnemonic).unwrap();
+        assert_eq!(original.address, rederived.address);
+        assert_eq!(original.private_key, rederived.private_key);
+    }
+
+    #[test]
+    fn from_mnemonic_matches_metamask_test_vector() {
+        // Canonical 12-word "abandon" BIP-39 test vector.
+        // MetaMask, Trust Wallet, and Ledger Live all derive this same
+        // address for path m/44'/60'/0'/0/0. If our derivation diverges,
+        // users importing their seed phrase would see the wrong address.
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let wallet = from_mnemonic(phrase).unwrap();
+        assert_eq!(
+            wallet.address.to_lowercase(),
+            "0x9858effd232b4033e47d90003d41ec34ecaeda94"
+        );
+    }
+
+    #[test]
+    fn from_mnemonic_rejects_invalid() {
+        assert!(from_mnemonic("not a real mnemonic phrase here").is_err());
+        assert!(from_mnemonic("abandon abandon").is_err());
+        assert!(from_mnemonic("").is_err());
+    }
+
+    #[test]
+    fn from_private_key_round_trips() {
+        let original = generate_raw();
+        let rederived = from_private_key(&original.private_key).unwrap();
+        assert_eq!(original.address, rederived.address);
+    }
+
+    #[test]
+    fn from_private_key_accepts_with_or_without_prefix() {
+        let original = generate_raw();
+        let stripped = original.private_key.strip_prefix("0x").unwrap();
+        let rederived = from_private_key(stripped).unwrap();
+        assert_eq!(original.address, rederived.address);
+    }
+
+    #[test]
+    fn from_private_key_rejects_invalid() {
+        assert!(from_private_key("0xZZ").is_err());
+        assert!(from_private_key("0x123").is_err());
+        assert!(from_private_key("").is_err());
+        assert!(from_private_key("0xnothex0123456789nothex0123456789nothex0123456789nothex0123456789").is_err());
     }
 }
