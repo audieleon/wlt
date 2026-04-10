@@ -138,14 +138,19 @@ fn build_bw_item(wallet: &Wallet, folder_id: &str) -> bw::BwItem {
 
     bw::BwItem {
         id: None,
+        item_type: 1, // login
         name: wallet.name.clone(),
         folder_id: Some(folder_id.to_string()),
+        organization_id: None,
+        collection_ids: None,
         notes: Some(notes),
         login: Some(bw::BwLogin {
             username: Some(wallet.address.clone()),
             password: None, // private keys are never written by sync; key import handles them
             uris: uri.map(|u| vec![bw::BwUri { uri: u }]),
         }),
+        reprompt: 0,
+        favorite: false,
     }
 }
 

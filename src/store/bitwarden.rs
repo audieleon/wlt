@@ -9,14 +9,32 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 /// A Bitwarden login item as returned by `bw get item` / `bw list items`.
+///
+/// The `type` field is required by `bw create item` — without it the CLI
+/// can't determine which subtype object (login/secureNote/card/identity)
+/// to read, and emits a misleading "Cannot read properties of undefined"
+/// error. Type 1 = login, which is what we use for tracked wallets so
+/// the address can live in the username field for searchability.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BwItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// Item type: 1 = login, 2 = secure note, 3 = card, 4 = identity.
+    /// Always 1 for wlt-managed items.
+    #[serde(rename = "type")]
+    pub item_type: u8,
     pub name: String,
     #[serde(rename = "folderId")]
     pub folder_id: Option<String>,
+    #[serde(rename = "organizationId")]
+    pub organization_id: Option<String>,
+    #[serde(rename = "collectionIds")]
+    pub collection_ids: Option<Vec<String>>,
     pub notes: Option<String>,
     pub login: Option<BwLogin>,
+    /// 0 = no master password reprompt
+    pub reprompt: u8,
+    pub favorite: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
