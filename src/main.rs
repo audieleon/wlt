@@ -620,8 +620,97 @@ fn main() {
                     std::process::exit(1);
                 }
             }
-            _ => {
-                println!("Command not yet implemented. Coming soon.");
+            Commands::Audit { verbose, brief } => {
+                if let Err(e) = commands::audit::run(verbose, brief) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Emergency => {
+                if let Err(e) = commands::emergency::run() {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Replace { name } => {
+                if let Err(e) = commands::replace::run(&name) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Export { format, full } => {
+                if let Err(e) = commands::export::run(&format, full) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Open {
+                name,
+                ui,
+                portfolio,
+                approvals,
+                chain,
+            } => {
+                if let Err(e) = commands::open::run(&name, ui, portfolio, approvals, chain) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Signer { action } => {
+                let result = match action {
+                    SignerAction::Add { multisig } => commands::signer::add(&multisig),
+                    SignerAction::Rm { multisig, name } => commands::signer::remove(&multisig, &name),
+                    SignerAction::Update {
+                        multisig,
+                        name,
+                        device,
+                        software,
+                    } => commands::signer::update(&multisig, &name, device, software),
+                };
+                if let Err(e) = result {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Signers { name } => {
+                if let Err(e) = commands::signer::show(&name) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Identity { action } => {
+                let result = match action {
+                    IdentityAction::Add {
+                        wallet,
+                        identity_type,
+                        value,
+                        expires,
+                    } => commands::identity::add(&wallet, &identity_type, &value, expires),
+                    IdentityAction::Rm {
+                        wallet,
+                        identity_type,
+                    } => commands::identity::remove(&wallet, &identity_type),
+                    IdentityAction::Ls => commands::identity::list(),
+                };
+                if let Err(e) = result {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Contact { action } => {
+                let result = match action {
+                    ContactAction::Add {
+                        name,
+                        address,
+                        label,
+                    } => commands::contact::add(&name, &address, label),
+                    ContactAction::Rm { name } => commands::contact::remove(&name),
+                    ContactAction::Ls => commands::contact::list(),
+                };
+                if let Err(e) = result {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
             }
         },
     }
