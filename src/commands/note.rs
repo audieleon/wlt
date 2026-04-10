@@ -20,6 +20,7 @@ pub fn run(name: &str, text: &str, tx: Option<String>, tx_chain: String) -> Resu
     }
 
     let today = Local::now().date_naive().to_string();
+    let now = Local::now().to_rfc3339();
     let stored_chain = tx.as_ref().map(|_| tx_chain.clone());
 
     conn.execute(
@@ -28,6 +29,15 @@ pub fn run(name: &str, text: &str, tx: Option<String>, tx_chain: String) -> Resu
         rusqlite::params![name, today, text, tx, stored_chain],
     )
     .map_err(|e| format!("Failed to add journal entry: {}", e))?;
+
+    // Bump the wallet's updated_at so dirty detection picks it up.
+    // Without this, adding a note locally wouldn't show up as needing
+    // a sync push.
+    conn.execute(
+        "UPDATE wallets SET updated_at = ?1 WHERE name = ?2",
+        rusqlite::params![now, name],
+    )
+    .ok();
 
     println!("{} note added to {}", "✓".green(), name.bold());
     println!("  {} | {}", today.dimmed(), text);

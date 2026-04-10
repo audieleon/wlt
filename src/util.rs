@@ -92,6 +92,46 @@ pub fn print_sync_hint() {
     println!("{}", "Run `wlt sync` to push to Bitwarden.".dimmed());
 }
 
+/// Count wallets in the local DB that have unpushed changes.
+///
+/// "Dirty" means either:
+///   - last_pushed_at IS NULL (never pushed), OR
+///   - updated_at > last_pushed_at (modified after last successful push)
+pub fn count_dirty_wallets(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM wallets
+         WHERE last_pushed_at IS NULL
+            OR updated_at > last_pushed_at",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap_or(0)
+}
+
+/// True if a specific wallet has unpushed changes.
+pub fn is_wallet_dirty(conn: &Connection, name: &str) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM wallets
+         WHERE name = ?1
+           AND (last_pushed_at IS NULL OR updated_at > last_pushed_at)",
+        [name],
+        |row| row.get::<_, i64>(0),
+    )
+    .is_ok()
+}
+
+/// Mark a wallet as freshly synced (sets last_pushed_at to NOW).
+/// Called from sync push after each successful BW item write.
+pub fn mark_wallet_synced(conn: &Connection, name: &str) -> Result<(), String> {
+    let now = chrono::Local::now().to_rfc3339();
+    conn.execute(
+        "UPDATE wallets SET last_pushed_at = ?1 WHERE name = ?2",
+        rusqlite::params![now, name],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("Failed to mark wallet synced: {}", e))
+}
+
 /// Validate that an `owner` string is safe to use as a Bitwarden folder
 /// name segment. Allows ASCII letters, digits, hyphens, and underscores
 /// only — rejects path separators, dot-traversal, whitespace, and other

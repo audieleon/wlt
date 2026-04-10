@@ -110,7 +110,11 @@ pub fn run(name: &str) -> Result<(), String> {
     };
 
     println!();
-    println!("  {}  {}", wallet.name.bold(), status_icon);
+    print!("  {}  {}", wallet.name.bold(), status_icon);
+    if crate::util::is_wallet_dirty(&conn, &wallet.name) {
+        print!("  {}", "⚠ unpushed".yellow());
+    }
+    println!();
     println!();
 
     // Core info — address is a clickable link to its primary explorer

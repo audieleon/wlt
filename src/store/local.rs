@@ -98,7 +98,8 @@ pub fn init_db() -> Result<Connection> {
             tags            TEXT NOT NULL DEFAULT '',
             bw_item_id      TEXT,
             bw_folder_id    TEXT,
-            updated_at      TEXT NOT NULL
+            updated_at      TEXT NOT NULL,
+            last_pushed_at  TEXT
         );
 
         CREATE TABLE IF NOT EXISTS signers (
@@ -174,7 +175,7 @@ pub fn init_db() -> Result<Connection> {
 
 /// Current schema version. Bump this and add a migration block
 /// in `run_migrations` whenever the schema changes.
-const CURRENT_SCHEMA_VERSION: i64 = 1;
+const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 /// Apply schema migrations from whatever version the DB is on to
 /// `CURRENT_SCHEMA_VERSION`. Each migration is wrapped in a transaction
@@ -214,12 +215,26 @@ fn run_migrations(conn: &Connection) -> Result<()> {
 
     // version == CURRENT_SCHEMA_VERSION → nothing to do.
     // Future migrations land below this comment as `if version < N { ... }` blocks.
-    //
-    // Example:
-    //   if version < 2 {
-    //       conn.execute("ALTER TABLE wallets ADD COLUMN mfa_enabled TEXT", [])?;
-    //       conn.execute("INSERT INTO _schema_version (version) VALUES (2)", [])?;
-    //   }
+
+    if version < 2 {
+        // v2: add last_pushed_at to wallets for sync state tracking.
+        // Existing rows get NULL, which our dirty-detection logic
+        // treats as "never pushed" — they show up as dirty until the
+        // next sync push.
+        // ALTER TABLE IF the column doesn't already exist (the
+        // CREATE TABLE IF NOT EXISTS above adds it for fresh DBs).
+        let has_column: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('wallets') WHERE name = 'last_pushed_at'",
+                [],
+                |row| row.get::<_, i64>(0).map(|c| c > 0),
+            )
+            .unwrap_or(false);
+        if !has_column {
+            conn.execute("ALTER TABLE wallets ADD COLUMN last_pushed_at TEXT", [])?;
+        }
+        conn.execute("INSERT INTO _schema_version (version) VALUES (2)", [])?;
+    }
 
     Ok(())
 }

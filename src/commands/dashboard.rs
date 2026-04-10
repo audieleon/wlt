@@ -43,6 +43,21 @@ pub fn run() -> Result<(), String> {
 
     print_owner_summary(&conn)?;
 
+    // Sync state nag — surface unpushed changes prominently so the
+    // user doesn't lose work to a silent forget-to-sync.
+    let dirty_count = crate::util::count_dirty_wallets(&conn);
+    if dirty_count > 0 {
+        println!();
+        println!(
+            "{} {} wallet{} ha{} unpushed changes — run {}",
+            "⚠".yellow().bold(),
+            dirty_count,
+            if dirty_count == 1 { "" } else { "s" },
+            if dirty_count == 1 { "s" } else { "ve" },
+            "wlt sync --push".cyan(),
+        );
+    }
+
     // Activity section
     let last_seen = read_last_seen_at();
     let activity_rows = load_recent_activity(&conn)?;

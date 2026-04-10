@@ -18,6 +18,7 @@ use crate::format::{self, PartialWallet};
 use crate::model::*;
 use crate::store::{bitwarden as bw, local};
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     pull: bool,
     push: bool,
@@ -25,6 +26,7 @@ pub fn run(
     dry_run: bool,
     unlock: bool,
     backup: bool,
+    force: bool,
 ) -> Result<(), String> {
     // Default to push if neither flag set
     let push = push || !pull;
@@ -75,6 +77,23 @@ pub fn run(
         if dry_run {
             preview_pull(&session)?;
         } else {
+            // SAFETY: pull is destructive — it wipes the local DB and
+            // rebuilds from Bitwarden. Refuse to proceed if there are
+            // unpushed local changes, since those would be silently
+            // lost. The user can pass --force to override.
+            let conn = crate::util::db()?;
+            let dirty = crate::util::count_dirty_wallets(&conn);
+            drop(conn);
+            if dirty > 0 && !force {
+                return Err(format!(
+                    "{} wallet{} ha{} unpushed changes that would be lost on pull. \
+                     Run `wlt sync --push` first, or `wlt sync --pull --force` \
+                     to discard local changes anyway.",
+                    dirty,
+                    if dirty == 1 { "" } else { "s" },
+                    if dirty == 1 { "s" } else { "ve" },
+                ));
+            }
             // --backup writes a CSV snapshot before destructive ops so a
             // botched pull is recoverable. Defaults off, recommended on.
             if backup {
@@ -379,6 +398,10 @@ fn push_to_bitwarden(session: &str) -> Result<(), String> {
                 created += 1;
             }
         }
+
+        // Mark this wallet as freshly synced regardless of new vs update.
+        // After this, it's no longer "dirty" until the next local mutation.
+        crate::util::mark_wallet_synced(&conn, &wallet.name).ok();
     }
 
     // Trigger remote sync so changes are immediately visible across devices
@@ -479,6 +502,9 @@ pub fn push_wallet_with_key(
         rusqlite::params![new_id, folder_id, wallet.name],
     )
     .map_err(|e| format!("Failed to record bw_item_id: {}", e))?;
+
+    // Mark as synced so the dirty count drops immediately
+    crate::util::mark_wallet_synced(&conn, &wallet.name).ok();
 
     // Trigger remote sync so other devices see the new item
     bw::sync_vault(&session).ok();

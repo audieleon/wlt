@@ -303,6 +303,11 @@ enum Commands {
         /// so a botched pull is recoverable.
         #[arg(long)]
         backup: bool,
+        /// With --pull, discard unpushed local changes instead of
+        /// refusing. Without this flag, pull aborts if any wallet
+        /// has been modified locally and not yet synced.
+        #[arg(long)]
+        force: bool,
     },
     /// Export wallet data
     Export {
@@ -481,8 +486,11 @@ fn main() {
                 dry_run,
                 unlock,
                 backup,
+                force,
             } => {
-                if let Err(e) = commands::sync::run(pull, push, delete, dry_run, unlock, backup) {
+                if let Err(e) =
+                    commands::sync::run(pull, push, delete, dry_run, unlock, backup, force)
+                {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }
