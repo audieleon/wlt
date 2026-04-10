@@ -9,13 +9,28 @@ use crate::store::local;
 pub fn add(name: &str, address: &str, label: Option<String>) -> Result<(), String> {
     let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
 
-    // Detect chain family from the address shape
+    if address.is_empty() {
+        return Err("Address is required.".to_string());
+    }
+
+    // Detect chain family from the address shape — and reject anything
+    // that doesn't match a known shape so we don't silently store garbage.
     let chain_family = if address.starts_with("0x") && address.len() == 42 {
+        if !address[2..].chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("Invalid EVM address: contains non-hex characters".to_string());
+        }
         "evm"
     } else if address.len() >= 32 && address.len() <= 44 {
+        const B58: &str = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+        if !address.chars().all(|c| B58.contains(c)) {
+            return Err("Invalid Solana address: contains non-base58 characters".to_string());
+        }
         "solana"
     } else {
-        "evm"
+        return Err(format!(
+            "Address doesn't look like EVM (0x + 40 hex) or Solana (32-44 base58): {}",
+            address
+        ));
     };
 
     let label_val = label.unwrap_or_default();

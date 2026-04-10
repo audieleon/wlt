@@ -22,8 +22,11 @@ pub fn run(
         params.push(Box::new(n.clone()));
     }
     if let Some(ref s) = search {
-        conditions.push(format!("text LIKE '%' || ?{} || '%'", params.len() + 1));
-        params.push(Box::new(s.clone()));
+        conditions.push(format!(
+            "text LIKE '%' || ?{} || '%' ESCAPE '\\'",
+            params.len() + 1
+        ));
+        params.push(Box::new(crate::commands::ls::escape_like(s)));
     }
     if txs {
         conditions.push("tx_hash IS NOT NULL".to_string());
@@ -138,12 +141,9 @@ fn print_entry_with_wallet(
 }
 
 fn format_tx_link(hash: &str, chain: &str) -> String {
-    match chain {
-        "eth" => format!("https://etherscan.io/tx/{}", hash),
-        "avax" => format!("https://snowtrace.io/tx/{}", hash),
-        "base" => format!("https://basescan.org/tx/{}", hash),
-        "arb" => format!("https://arbiscan.io/tx/{}", hash),
-        "sol" => format!("https://solscan.io/tx/{}", hash),
-        _ => hash.to_string(),
-    }
+    // Pull from the chain registry so adding a new chain there
+    // automatically gives notes the right tx URL.
+    crate::chain::registry::get(chain)
+        .map(|c| c.tx_url(hash))
+        .unwrap_or_else(|| hash.to_string())
 }

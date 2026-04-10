@@ -23,7 +23,7 @@ use crate::term;
 pub fn run(target: &str, ens: bool, open_browser: bool, sanctions: bool) -> Result<(), String> {
     let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
 
-    let what = classify(target);
+    let what = classify(&conn, target);
     println!();
 
     match what {
@@ -60,23 +60,41 @@ enum TargetKind {
     Unknown,
 }
 
-fn classify(target: &str) -> TargetKind {
-    // EVM address: 0x + 40 hex
+fn classify(conn: &Connection, target: &str) -> TargetKind {
+    // EVM address: 0x + 40 hex (unambiguous — wallet names can't start with 0x
+    // and be exactly 42 chars without colliding with this pattern, but if a
+    // user really did create a wallet named "0x...42hex" we still let the
+    // address path win because that's the more specific intent)
     if target.starts_with("0x") && target.len() == 42 {
         if target[2..].chars().all(|c| c.is_ascii_hexdigit()) {
             return TargetKind::EvmAddress(target.to_string());
         }
     }
+
+    // BEFORE classifying as a Solana address, check whether the target
+    // is actually the name of a wallet in the local DB. Solana addresses
+    // and base58 wallet names can collide (32-44 base58 chars). Wallet
+    // names take priority since they're more specific user intent.
+    let is_wallet_name: bool = conn
+        .query_row(
+            "SELECT COUNT(*) FROM wallets WHERE name = ?1",
+            [target],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|c| c > 0)
+        .unwrap_or(false);
+    if is_wallet_name {
+        return TargetKind::WalletName(target.to_string());
+    }
+
     // Solana address: 32-44 base58 chars
     if target.len() >= 32 && target.len() <= 44 {
         const B58: &str = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
         if target.chars().all(|c| B58.contains(c)) {
-            // Check if it actually exists in the wallet table — if so, it's a name
-            // (Solana addresses can collide with valid base58 wallet names)
             return TargetKind::SolanaAddress(target.to_string());
         }
     }
-    // Otherwise treat as wallet name
+    // Otherwise treat as wallet name (will fail to find and report cleanly)
     TargetKind::WalletName(target.to_string())
 }
 

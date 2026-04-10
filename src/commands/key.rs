@@ -200,15 +200,17 @@ fn read_seed_and_derive() -> Result<(String, String, Option<String>), String> {
 
     let stdin = io::stdin();
     let mut line = String::new();
-    stdin
-        .lock()
-        .read_line(&mut line)
-        .map_err(|e| format!("Failed to read input: {}", e))?;
-
-    let phrase = line.trim().to_string();
+    let read_result = stdin.lock().read_line(&mut line);
+    // Make `phrase` and zeroize `line` BEFORE checking the result so we
+    // don't leak `line` on the error path.
+    let mut phrase = line.trim().to_string();
     line.zeroize();
+    read_result.map_err(|e| format!("Failed to read input: {}", e))?;
 
-    let mut wallet = evm::from_mnemonic(&phrase)?;
+    // from_mnemonic might fail; if it does, wipe phrase before returning.
+    let wallet_result = evm::from_mnemonic(&phrase);
+    phrase.zeroize();
+    let mut wallet = wallet_result?;
     let address = wallet.address.clone();
     let private_key = wallet.private_key.clone();
     let mnemonic = Some(wallet.mnemonic.clone());
@@ -231,15 +233,15 @@ fn read_key_and_derive() -> Result<(String, String, Option<String>), String> {
 
     let stdin = io::stdin();
     let mut line = String::new();
-    stdin
-        .lock()
-        .read_line(&mut line)
-        .map_err(|e| format!("Failed to read input: {}", e))?;
-
-    let hex_str = line.trim().to_string();
+    let read_result = stdin.lock().read_line(&mut line);
+    let mut hex_str = line.trim().to_string();
     line.zeroize();
+    read_result.map_err(|e| format!("Failed to read input: {}", e))?;
 
-    let mut keypair = evm::from_private_key(&hex_str)?;
+    // from_private_key may fail; wipe hex_str regardless of outcome.
+    let keypair_result = evm::from_private_key(&hex_str);
+    hex_str.zeroize();
+    let mut keypair = keypair_result?;
     let address = keypair.address.clone();
     let private_key = keypair.private_key.clone();
 
@@ -330,9 +332,13 @@ pub fn store(name: &str) -> Result<(), String> {
         let mut hex_str = line.trim().to_string();
         line.zeroize();
 
-        // Verify the key derives to the wallet's address
+        // Verify the key derives to the wallet's address. We compare
+        // with case-insensitivity because the recorded address might
+        // be lower-case from an old import while from_private_key
+        // produces an EIP-55 checksummed result. Lower-casing both is
+        // the standard "addresses are equal" check for EVM.
         let mut keypair = crate::chain::evm::from_private_key(&hex_str)?;
-        if keypair.address.to_lowercase() != address.to_lowercase() {
+        if !addresses_match(&keypair.address, &address) {
             keypair.private_key.zeroize();
             hex_str.zeroize();
             return Err(format!(
@@ -475,4 +481,12 @@ fn is_concerning(tier: &str, status: &str, key_storage: &str, seed_ref: &Option<
         return true;
     }
     false
+}
+
+/// Compare two EVM addresses ignoring EIP-55 checksum case. The chain
+/// treats addresses as case-insensitive; the checksum is only a typo
+/// detection layer for human input. Two addresses with different casing
+/// but the same lowercased form refer to the same on-chain account.
+fn addresses_match(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }

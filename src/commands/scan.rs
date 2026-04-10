@@ -42,12 +42,24 @@ pub fn run(
         None => registry::CHAINS.iter().collect(),
     };
 
+    // Filter out compromised/retired wallets BEFORE counting so the
+    // "Scanning N wallets" line reflects what will actually be scanned.
+    // When the user names a specific wallet, scan it regardless of status.
+    let scannable: Vec<&TargetWallet> = if name.is_some() {
+        wallets.iter().collect()
+    } else {
+        wallets
+            .iter()
+            .filter(|w| w.status != "compromised" && w.status != "retired")
+            .collect()
+    };
+
     let mode = if deep { "deep" } else { "quick" };
     println!(
         "{} {} wallet{}, {} chain{} ({})",
         "Scanning".bold(),
-        wallets.len(),
-        if wallets.len() == 1 { "" } else { "s" },
+        scannable.len(),
+        if scannable.len() == 1 { "" } else { "s" },
         chains.len(),
         if chains.len() == 1 { "" } else { "s" },
         mode.dimmed()
@@ -58,14 +70,7 @@ pub fn run(
     let mut total_new_activity = 0;
     let mut total_errors = 0;
 
-    for w in &wallets {
-        if w.status == "compromised" || w.status == "retired" {
-            // Don't scan dead wallets unless explicitly named
-            if name.is_none() {
-                continue;
-            }
-        }
-
+    for w in &scannable {
         let family = parse_family(&w.chain_family);
         let mut chains_for_wallet: Vec<&Chain> = chains
             .iter()
@@ -179,9 +184,12 @@ fn scan_one(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .ok();
+    // Cast i64 → u64 with bounds check. SQLite stores nonce as INTEGER
+    // (signed 64-bit), but nonces are unsigned. A negative value means
+    // the column was somehow corrupted; treat as no record.
     let prior_nonce: Option<u64> = prior
         .as_ref()
-        .and_then(|(n, _)| n.map(|v| v as u64));
+        .and_then(|(n, _)| n.and_then(|v| if v >= 0 { Some(v as u64) } else { None }));
 
     match chain.family {
         ChainFamily::Evm | ChainFamily::Bitcoin => {

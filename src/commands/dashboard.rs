@@ -28,9 +28,11 @@ pub fn run() -> Result<(), String> {
         }
     };
 
+    // If COUNT(*) errors here, the DB is in an unrecoverable state and
+    // we want the error surfaced rather than silently showing "no wallets".
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM wallets", [], |row| row.get(0))
-        .unwrap_or(0);
+        .map_err(|e| format!("Failed to count wallets: {}", e))?;
 
     if count == 0 {
         println!("wlt v{}", env!("CARGO_PKG_VERSION"));
@@ -113,13 +115,18 @@ struct ActivityRow {
 }
 
 fn load_recent_activity(conn: &Connection) -> Result<Vec<ActivityRow>, String> {
+    // Include rows where the wallet has either:
+    //   - sent a transaction (last_nonce > 0), OR
+    //   - had inbound activity recorded by tier-2 scan (last_tx_hash IS NOT NULL)
+    // The previous filter only matched the first case, hiding inbound-only
+    // wallets like cold storage that has received funds but never sent.
     let mut stmt = conn
         .prepare(
             "SELECT a.wallet_name, a.chain, a.last_nonce, a.last_tx_hash, a.last_scanned
              FROM wallet_activity a
              JOIN wallets w ON w.name = a.wallet_name
              WHERE w.status = 'active'
-               AND a.last_nonce > 0
+               AND (a.last_nonce > 0 OR a.last_tx_hash IS NOT NULL)
              ORDER BY a.last_scanned DESC
              LIMIT 10",
         )

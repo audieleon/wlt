@@ -157,7 +157,13 @@ pub fn list_folders(session: &str, prefix: &str) -> Result<Vec<BwFolder>, String
 
 /// Create a folder. Returns the folder ID.
 pub fn create_folder(session: &str, name: &str) -> Result<String, String> {
-    let encoded = base64_encode(&format!("{{\"name\":\"{}\"}}", name));
+    // Use serde_json to encode the payload so folder names containing
+    // double quotes, backslashes, or other JSON-special characters are
+    // properly escaped. The previous string-formatting approach would
+    // produce malformed JSON for any name with a `"` in it.
+    let payload = serde_json::to_string(&serde_json::json!({ "name": name }))
+        .map_err(|e| format!("Failed to encode folder payload: {}", e))?;
+    let encoded = base64_encode(&payload);
     let output = bw_cmd(session, &["create", "folder", &encoded])?;
     let folder: BwFolder =
         serde_json::from_str(&output).map_err(|e| format!("Failed to parse folder: {}", e))?;

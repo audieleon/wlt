@@ -22,6 +22,11 @@ pub fn run(pull: bool, push: bool, delete: bool) -> Result<(), String> {
     // Default to push if neither flag set
     let push = push || !pull;
 
+    // Take an exclusive sync lock so two `wlt sync` invocations can't
+    // race to create duplicate Bitwarden items. The lock file is in the
+    // data dir and is removed on Drop.
+    let _lock = SyncLock::acquire()?;
+
     // Need an active session
     let session = std::env::var("BW_SESSION")
         .map_err(|_| "BW_SESSION not set. Run: export BW_SESSION=$(bw unlock --raw)".to_string())?;
@@ -704,5 +709,38 @@ fn key_storage_to_str(k: &KeyStorage) -> &'static str {
         KeyStorage::Device => "device",
         KeyStorage::SeedOnly => "seed-only",
         KeyStorage::None => "none",
+    }
+}
+
+/// Best-effort exclusive lock for `wlt sync`. Created at data_dir/sync.lock
+/// using O_CREAT|O_EXCL so a second concurrent invocation fails fast
+/// instead of producing duplicate Bitwarden items. Removed on Drop, so
+/// even a panic in the middle of a sync cleans up.
+struct SyncLock {
+    path: std::path::PathBuf,
+}
+
+impl SyncLock {
+    fn acquire() -> Result<Self, String> {
+        let path = local::data_dir().join("sync.lock");
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => Ok(SyncLock { path }),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
+                "Another `wlt sync` is already running (lock file at {}). \
+                 If no other process is running, delete the file manually.",
+                path.display()
+            )),
+            Err(e) => Err(format!("Failed to create sync lock: {}", e)),
+        }
+    }
+}
+
+impl Drop for SyncLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
     }
 }

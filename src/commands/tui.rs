@@ -31,6 +31,18 @@ use crate::store::local;
 
 // ── Public entry point ─────────────────────────────────────────────
 
+/// Drop guard that restores the terminal regardless of how we exit.
+/// Triggered on normal return, error, AND panic, so the user's terminal
+/// is never left in raw mode with the alternate screen active.
+struct TerminalGuard;
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        disable_raw_mode().ok();
+        execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture).ok();
+    }
+}
+
 pub fn run() -> Result<(), String> {
     // Load wallets up front
     let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
@@ -41,8 +53,11 @@ pub fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    // Set up terminal
+    // Set up terminal — install the guard BEFORE entering raw mode so
+    // the guard's Drop runs even if any subsequent setup step panics.
     enable_raw_mode().map_err(|e| format!("Failed to enable raw mode: {}", e))?;
+    let _guard = TerminalGuard;
+
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)
         .map_err(|e| format!("Failed to enter alternate screen: {}", e))?;
@@ -50,20 +65,11 @@ pub fn run() -> Result<(), String> {
     let mut terminal =
         Terminal::new(backend).map_err(|e| format!("Failed to init terminal: {}", e))?;
 
-    // Run the app and always tear down the terminal afterward
     let mut app = App::new(wallets);
     let result = run_app(&mut terminal, &mut app, &conn);
 
-    // Restore terminal regardless of app outcome
-    disable_raw_mode().ok();
-    execute!(
-        terminal.backend_mut(),
-        LeaveAlternateScreen,
-        DisableMouseCapture
-    )
-    .ok();
     terminal.show_cursor().ok();
-
+    // _guard drops here, restoring the terminal
     result
 }
 
@@ -75,6 +81,8 @@ enum InputMode {
     Filter,
     Note,
     Tag,
+    /// Awaiting y/n confirmation for a status change
+    Confirm,
 }
 
 struct App {
@@ -96,6 +104,8 @@ struct App {
     detail: Option<WalletDetail>,
     /// Transient status message displayed in the footer.
     status: Option<(String, StatusKind)>,
+    /// Pending status mutation awaiting confirmation. (wallet_name, new_status, prompt)
+    pending_confirm: Option<(String, String, String)>,
 }
 
 #[derive(Clone, Copy)]
@@ -121,6 +131,7 @@ impl App {
             show_help: false,
             detail: None,
             status: None,
+            pending_confirm: None,
         }
     }
 
@@ -258,6 +269,7 @@ fn run_app<B: Backend>(
                     InputMode::Filter => handle_filter_key(app, key),
                     InputMode::Note => handle_note_key(app, key, conn),
                     InputMode::Tag => handle_tag_key(app, key, conn),
+                    InputMode::Confirm => handle_confirm_key(app, key, conn),
                     InputMode::Normal => handle_normal_key(app, key, conn),
                 };
                 if quit {
@@ -300,15 +312,55 @@ fn handle_normal_key(app: &mut App, key: KeyEvent, conn: &Connection) -> bool {
             }
         }
         KeyCode::Char('c') => {
-            mutate_status(app, conn, "compromised");
+            stage_status_change(app, "compromised", "Mark wallet COMPROMISED?");
         }
         KeyCode::Char('r') => {
-            mutate_status(app, conn, "retired");
+            stage_status_change(app, "retired", "Retire wallet?");
         }
         KeyCode::Char('a') => {
-            mutate_status(app, conn, "active");
+            stage_status_change(app, "active", "Mark wallet ACTIVE?");
         }
         _ => {}
+    }
+    false
+}
+
+fn stage_status_change(app: &mut App, new_status: &str, prompt: &str) {
+    let Some(wallet) = app.selected_wallet() else {
+        return;
+    };
+    if wallet.status == new_status {
+        app.set_status_err(format!("{} is already {}", wallet.name, new_status));
+        return;
+    }
+    app.pending_confirm = Some((
+        wallet.name.clone(),
+        new_status.to_string(),
+        prompt.to_string(),
+    ));
+    app.input_mode = InputMode::Confirm;
+}
+
+fn handle_confirm_key(app: &mut App, key: KeyEvent, conn: &Connection) -> bool {
+    match key.code {
+        KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+            if let Some((wallet, new_status, _)) = app.pending_confirm.take() {
+                match update_wallet_status(conn, &wallet, &new_status) {
+                    Ok(()) => {
+                        app.set_status_ok(format!("{} → {}", wallet, new_status));
+                        app.reload(conn);
+                    }
+                    Err(e) => app.set_status_err(format!("status change failed: {}", e)),
+                }
+            }
+            app.input_mode = InputMode::Normal;
+        }
+        _ => {
+            // Anything else cancels (n, esc, q, even another mutation key)
+            app.pending_confirm = None;
+            app.input_mode = InputMode::Normal;
+            app.set_status_ok("cancelled");
+        }
     }
     false
 }
@@ -415,24 +467,6 @@ fn handle_tag_key(app: &mut App, key: KeyEvent, conn: &Connection) -> bool {
     false
 }
 
-fn mutate_status(app: &mut App, conn: &Connection, new_status: &str) {
-    let Some(wallet_name) = app.selected_wallet().map(|w| w.name.clone()) else {
-        return;
-    };
-    let current = app.selected_wallet().map(|w| w.status.clone()).unwrap_or_default();
-    if current == new_status {
-        app.set_status_err(format!("{} is already {}", wallet_name, new_status));
-        return;
-    }
-    match update_wallet_status(conn, &wallet_name, new_status) {
-        Ok(()) => {
-            app.set_status_ok(format!("{} → {}", wallet_name, new_status));
-            app.reload(conn);
-        }
-        Err(e) => app.set_status_err(format!("status change failed: {}", e)),
-    }
-}
-
 // ── DB mutation helpers ─────────────────────────────────────────────
 
 fn insert_journal_entry(conn: &Connection, wallet: &str, text: &str) -> Result<(), String> {
@@ -513,9 +547,61 @@ fn ui(f: &mut Frame, app: &App) {
         render_input_modal(f, app);
     }
 
+    if app.input_mode == InputMode::Confirm {
+        render_confirm_modal(f, app);
+    }
+
     if app.show_help {
         render_help_overlay(f);
     }
+}
+
+fn render_confirm_modal(f: &mut Frame, app: &App) {
+    let Some((wallet, new_status, prompt)) = &app.pending_confirm else {
+        return;
+    };
+
+    let area = centered_rect(50, 18, f.size());
+    f.render_widget(Clear, area);
+
+    let border_color = if new_status == "compromised" {
+        Color::Red
+    } else {
+        Color::Yellow
+    };
+
+    let lines = vec![
+        Line::from(""),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                prompt.clone(),
+                Style::default()
+                    .fg(border_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("  Wallet: ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                wallet.clone(),
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            "  [y/enter] confirm   ·   [any other key] cancel",
+            Style::default().fg(Color::DarkGray),
+        )),
+    ];
+
+    let block = Block::default()
+        .title(" Confirm ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(border_color));
+
+    f.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn render_header(f: &mut Frame, area: Rect, app: &App) {
@@ -761,6 +847,12 @@ fn render_footer(f: &mut Frame, area: Rect, app: &App) {
                 Span::styled(" cancel", hint_style),
             ])
         }
+        InputMode::Confirm => Line::from(vec![
+            Span::styled("[y/enter]", key_style),
+            Span::styled(" confirm  ", hint_style),
+            Span::styled("[any other]", key_style),
+            Span::styled(" cancel", hint_style),
+        ]),
         InputMode::Normal => Line::from(vec![
             Span::styled(" j/k", key_style),
             Span::styled(" nav  ", hint_style),

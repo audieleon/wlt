@@ -29,18 +29,21 @@ pub fn run(
     }
     if let Some(ref c) = chain {
         conditions.push(format!(
-            "(w.chain_family = ?{0} OR w.chains_deployed LIKE '%' || ?{0} || '%')",
+            "(w.chain_family = ?{0} OR w.chains_deployed LIKE '%' || ?{0} || '%' ESCAPE '\\')",
             params.len() + 1
         ));
-        params.push(Box::new(c.clone()));
+        params.push(Box::new(escape_like(c)));
     }
     if let Some(ref s) = status {
         conditions.push(format!("w.status = ?{}", params.len() + 1));
         params.push(Box::new(s.clone()));
     }
     if let Some(ref t) = tag {
-        conditions.push(format!("w.tags LIKE '%' || ?{} || '%'", params.len() + 1));
-        params.push(Box::new(t.clone()));
+        conditions.push(format!(
+            "w.tags LIKE '%' || ?{} || '%' ESCAPE '\\'",
+            params.len() + 1
+        ));
+        params.push(Box::new(escape_like(t)));
     }
     if let Some(ref d) = device {
         conditions.push(format!(
@@ -210,4 +213,13 @@ struct WalletRow {
     owner: String,
     status: String,
     key_storage: String,
+}
+
+/// Escape SQL LIKE wildcards (%, _, \) so user input matches literally.
+/// Used with `LIKE '%' || ? || '%' ESCAPE '\\'` clauses.
+pub(crate) fn escape_like(input: &str) -> String {
+    input
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }

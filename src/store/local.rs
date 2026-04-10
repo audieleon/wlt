@@ -52,6 +52,15 @@ pub fn write_device_config(config: &DeviceConfig) -> std::io::Result<()> {
 pub fn init_db() -> Result<Connection> {
     let conn = Connection::open(db_path())?;
 
+    // WAL mode allows concurrent readers + a single writer without
+    // blocking. Without it, two `wlt` invocations on the same DB
+    // serialize on a global lock and can fail with "database is locked".
+    // foreign_keys=ON ensures CASCADE works on rm.
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA foreign_keys=ON;",
+    )?;
+
     conn.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS wallets (

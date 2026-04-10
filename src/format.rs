@@ -96,17 +96,22 @@ pub fn to_bitwarden_notes(wallet: &Wallet) -> String {
         lines.push(wallet.tags.join(", "));
     }
 
-    // [journal] section
+    // [journal] section. The text portion is the LAST field on the line
+    // and we use splitn(3, '|') in the parser, so user text containing
+    // pipes survives intact. Newlines in text would still break things,
+    // so we replace any embedded newlines with a literal \n marker that
+    // the parser can either preserve or restore.
     if !wallet.journal.is_empty() {
         lines.push(String::new());
         lines.push("[journal]".to_string());
         for entry in &wallet.journal {
+            let safe_text = entry.text.replace('\n', "\\n");
             let mut line = format!("{}", entry.date);
             if let Some(ref tx) = entry.tx_hash {
                 let chain = entry.tx_chain.as_deref().unwrap_or("eth");
                 line = format!("{} | tx:{}:{}", line, tx, chain);
             }
-            line = format!("{} | {}", line, entry.text);
+            line = format!("{} | {}", line, safe_text);
             lines.push(line);
         }
     }
@@ -247,11 +252,14 @@ fn parse_journal_entry(line: &str) -> Option<JournalEntry> {
 
     let date = NaiveDate::parse_from_str(parts[0], "%Y-%m-%d").ok()?;
 
+    // Helper: restore literal \n escapes in text fields back to newlines
+    let restore = |s: &str| s.replace("\\n", "\n");
+
     if parts.len() == 2 {
         // date | text
         return Some(JournalEntry {
             date,
-            text: parts[1].to_string(),
+            text: restore(parts[1]),
             tx_hash: None,
             tx_chain: None,
         });
@@ -267,15 +275,15 @@ fn parse_journal_entry(line: &str) -> Option<JournalEntry> {
                 .unwrap_or_else(|| (tx_ref.to_string(), "eth".to_string()));
             return Some(JournalEntry {
                 date,
-                text: parts[2].to_string(),
+                text: restore(parts[2]),
                 tx_hash: Some(hash),
                 tx_chain: Some(chain),
             });
         }
-        // Not a tx — reassemble as text
+        // Not a tx — text contained a literal pipe. Reassemble.
         return Some(JournalEntry {
             date,
-            text: format!("{} | {}", parts[1], parts[2]),
+            text: restore(&format!("{} | {}", parts[1], parts[2])),
             tx_hash: None,
             tx_chain: None,
         });
@@ -668,6 +676,77 @@ mod tests {
         assert_eq!(parsed.key_storage, KeyStorage::Bitwarden);
         assert_eq!(parsed.env_var.as_deref(), Some("W3_SECRET_ETHEREUM"));
         assert_eq!(parsed.owner, "w3");
+    }
+
+    #[test]
+    fn journal_entry_with_pipe_in_text_round_trips() {
+        let wallet = Wallet {
+            name: "test".to_string(),
+            tier: Tier::Hot,
+            wallet_type: WalletType::Eoa,
+            chain_family: ChainFamily::Evm,
+            chains_deployed: Vec::new(),
+            chains_planned: Vec::new(),
+            address: "0x1234".to_string(),
+            owner: "personal".to_string(),
+            status: Status::Active,
+            origin: Origin::Created,
+            key_storage: KeyStorage::None,
+            threshold: None,
+            signers: Vec::new(),
+            identities: Vec::new(),
+            tags: Vec::new(),
+            journal: vec![JournalEntry {
+                date: NaiveDate::from_ymd_opt(2026, 4, 9).unwrap(),
+                text: "sent 1 ETH | got 2000 USDC back".to_string(),
+                tx_hash: None,
+                tx_chain: None,
+            }],
+            created: NaiveDate::from_ymd_opt(2026, 4, 9).unwrap(),
+            last_audit: None,
+            seed_ref: None,
+            env_var: None,
+            accept_risk: None,
+        };
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+        assert_eq!(parsed.journal.len(), 1);
+        assert_eq!(parsed.journal[0].text, "sent 1 ETH | got 2000 USDC back");
+    }
+
+    #[test]
+    fn journal_entry_with_newline_in_text_round_trips() {
+        let wallet = Wallet {
+            name: "test".to_string(),
+            tier: Tier::Hot,
+            wallet_type: WalletType::Eoa,
+            chain_family: ChainFamily::Evm,
+            chains_deployed: Vec::new(),
+            chains_planned: Vec::new(),
+            address: "0x1234".to_string(),
+            owner: "personal".to_string(),
+            status: Status::Active,
+            origin: Origin::Created,
+            key_storage: KeyStorage::None,
+            threshold: None,
+            signers: Vec::new(),
+            identities: Vec::new(),
+            tags: Vec::new(),
+            journal: vec![JournalEntry {
+                date: NaiveDate::from_ymd_opt(2026, 4, 9).unwrap(),
+                text: "first line\nsecond line".to_string(),
+                tx_hash: None,
+                tx_chain: None,
+            }],
+            created: NaiveDate::from_ymd_opt(2026, 4, 9).unwrap(),
+            last_audit: None,
+            seed_ref: None,
+            env_var: None,
+            accept_risk: None,
+        };
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+        assert_eq!(parsed.journal[0].text, "first line\nsecond line");
     }
 
     #[test]

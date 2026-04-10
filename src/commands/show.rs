@@ -154,25 +154,42 @@ pub fn run(name: &str) -> Result<(), String> {
         println!("  {:<16} {}", "Risk accepted:".dimmed(), risk.yellow());
     }
 
-    // Explorer links — each URL is a clickable hyperlink in supporting terminals
+    // Explorer links — each URL is a clickable hyperlink in supporting terminals.
+    // Pulls from the chain registry so new chains added there automatically
+    // show up here. If chains_deployed is set, only show those chains;
+    // otherwise show eth (or sol) as the canonical default.
     println!();
     println!("  {}", "Explorers:".dimmed());
     let print_link = |label: &str, url: String| {
         println!("    {} {}", format!("{}:", label).dimmed(), term::hyperlink(&url, &url).cyan());
     };
-    if wallet.chain_family == "evm" {
-        print_link("eth", format!("https://etherscan.io/address/{}", wallet.address));
-        if wallet.chains_deployed.contains("avax") {
-            print_link("avax", format!("https://snowtrace.io/address/{}", wallet.address));
+    let deployed: Vec<String> = wallet
+        .chains_deployed
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let chain_family_enum = match wallet.chain_family.as_str() {
+        "solana" => crate::model::ChainFamily::Solana,
+        "bitcoin" => crate::model::ChainFamily::Bitcoin,
+        _ => crate::model::ChainFamily::Evm,
+    };
+    if deployed.is_empty() {
+        // Default: show the family's primary mainnet
+        let default_chain = match chain_family_enum {
+            crate::model::ChainFamily::Evm => "eth",
+            crate::model::ChainFamily::Solana => "sol",
+            crate::model::ChainFamily::Bitcoin => "btc",
+        };
+        if let Some(c) = crate::chain::registry::get(default_chain) {
+            print_link(c.id, c.address_url(&wallet.address));
         }
-        if wallet.chains_deployed.contains("base") {
-            print_link("base", format!("https://basescan.org/address/{}", wallet.address));
+    } else {
+        for id in &deployed {
+            if let Some(c) = crate::chain::registry::get(id) {
+                print_link(c.id, c.address_url(&wallet.address));
+            }
         }
-        if wallet.chains_deployed.contains("arb") {
-            print_link("arb", format!("https://arbiscan.io/address/{}", wallet.address));
-        }
-    } else if wallet.chain_family == "solana" {
-        print_link("sol", format!("https://solscan.io/account/{}", wallet.address));
     }
 
     // Multisig UI link

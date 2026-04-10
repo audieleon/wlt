@@ -191,17 +191,34 @@ fn decode_address(hex_result: &str) -> Result<String, String> {
 ///   [32..64]: length in bytes
 ///   [64..]:   string bytes, padded to a multiple of 32
 fn decode_string(hex_result: &str) -> Result<String, String> {
+    const MAX_STRING_LEN: usize = 4096; // ENS names are at most ~255 chars; 4KB is generous
+
     let stripped = hex_result.trim_start_matches("0x");
     if stripped.len() < 128 {
         return Ok(String::new());
     }
     let len_hex = &stripped[64..128];
-    let len = u64::from_str_radix(len_hex, 16)
-        .map_err(|e| format!("bad string length: {}", e))? as usize;
+    let len = usize::from_str_radix(len_hex, 16)
+        .map_err(|e| format!("bad string length: {}", e))?;
     if len == 0 {
         return Ok(String::new());
     }
-    let bytes_hex = &stripped[128..128 + len * 2];
+    if len > MAX_STRING_LEN {
+        return Err(format!("string length {} exceeds max {}", len, MAX_STRING_LEN));
+    }
+    // Use checked arithmetic so a malicious resolver can't trigger an overflow
+    // panic by returning a giant length.
+    let end = 128usize
+        .checked_add(len.checked_mul(2).ok_or("string length overflow")?)
+        .ok_or("string length overflow")?;
+    if end > stripped.len() {
+        return Err(format!(
+            "string bytes truncated: need {}, have {}",
+            end,
+            stripped.len()
+        ));
+    }
+    let bytes_hex = &stripped[128..end];
     let bytes =
         hex::decode(bytes_hex).map_err(|e| format!("bad string hex: {}", e))?;
     String::from_utf8(bytes).map_err(|e| format!("bad string utf8: {}", e))

@@ -14,10 +14,10 @@ use crate::store::local;
 pub fn run(name: &str) -> Result<(), String> {
     let conn = local::init_db().map_err(|e| format!("Database error: {}", e))?;
 
-    // Load the existing wallet
-    let row: (String, String, String, String, String, Option<String>) = conn
+    // Load the existing wallet's full metadata so we can carry it over
+    let row: (String, String, String, String, String, Option<String>, String) = conn
         .query_row(
-            "SELECT name, owner, tier, chain_family, key_storage, env_var
+            "SELECT name, owner, tier, chain_family, key_storage, env_var, tags
              FROM wallets WHERE name = ?1",
             [name],
             |row| {
@@ -28,12 +28,13 @@ pub fn run(name: &str) -> Result<(), String> {
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
                 ))
             },
         )
         .map_err(|_| format!("Wallet '{}' not found.", name))?;
 
-    let (old_name, owner, tier, chain_family, _key_storage, env_var) = row;
+    let (old_name, owner, tier, chain_family, _key_storage, env_var, tags) = row;
 
     if chain_family != "evm" {
         return Err(format!(
@@ -42,13 +43,13 @@ pub fn run(name: &str) -> Result<(), String> {
         ));
     }
 
-    // Generate a fresh wallet
-    let new_name = prompt::ask(
-        "New wallet name",
-        Some(&format!("{}-v2", strip_version_suffix(&old_name))),
-    );
+    // Generate a fresh wallet. Default name increments any existing -vN
+    // suffix so consecutive replacements produce v2, v3, v4 instead of
+    // colliding on v2 forever.
+    let suggested = next_version_name(&old_name);
+    let new_name = prompt::ask("New wallet name", Some(&suggested));
     let new_name = if new_name.is_empty() {
-        format!("{}-v2", strip_version_suffix(&old_name))
+        suggested
     } else {
         new_name
     };
@@ -130,7 +131,7 @@ pub fn run(name: &str) -> Result<(), String> {
             created, last_audit, seed_ref, env_var, accept_risk, tags, updated_at
         ) VALUES (
             ?1, ?2, 'eoa', 'evm', '', '', ?3, ?4, 'active', 'created', ?5, NULL,
-            ?6, ?6, NULL, ?7, NULL, '', ?8
+            ?6, ?6, NULL, ?7, NULL, ?8, ?9
         )",
         rusqlite::params![
             new_name,
@@ -140,10 +141,23 @@ pub fn run(name: &str) -> Result<(), String> {
             key_storage_str(&key_storage),
             today,
             env_var,
+            tags, // carry tags forward to the replacement
             now,
         ],
     )
     .map_err(|e| format!("Failed to insert replacement: {}", e))?;
+
+    // Copy identities from old wallet to the new one — these are
+    // typically tied to the on-chain address, but if the user is
+    // rotating keys for a wallet that has an ENS name pointed at it,
+    // they'll usually want to update the ENS reverse record manually
+    // anyway. We carry the metadata forward so the records aren't lost.
+    conn.execute(
+        "INSERT OR IGNORE INTO identities (wallet_name, identity_type, value, expires)
+         SELECT ?1, identity_type, value, expires FROM identities WHERE wallet_name = ?2",
+        rusqlite::params![new_name, old_name],
+    )
+    .ok();
 
     conn.execute(
         "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
@@ -186,15 +200,42 @@ pub fn run(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn strip_version_suffix(name: &str) -> String {
-    // If name ends with -v<n>, strip it. So "foo-v2" → "foo", "foo-v10" → "foo".
+/// Compute the next version name for a wallet. Examples:
+///   "foo"      → "foo-v2"
+///   "foo-v2"   → "foo-v3"
+///   "foo-v10"  → "foo-v11"
+///   "foo-v"    → "foo-v-v2"   (the trailing -v isn't a version)
+fn next_version_name(name: &str) -> String {
     if let Some(idx) = name.rfind("-v") {
         let suffix = &name[idx + 2..];
         if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) {
-            return name[..idx].to_string();
+            if let Ok(n) = suffix.parse::<u32>() {
+                return format!("{}-v{}", &name[..idx], n + 1);
+            }
         }
     }
-    name.to_string()
+    format!("{}-v2", name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_version_name;
+
+    #[test]
+    fn next_version_increments() {
+        assert_eq!(next_version_name("foo"), "foo-v2");
+        assert_eq!(next_version_name("foo-v2"), "foo-v3");
+        assert_eq!(next_version_name("foo-v10"), "foo-v11");
+        assert_eq!(next_version_name("foo-v99"), "foo-v100");
+    }
+
+    #[test]
+    fn next_version_handles_non_version_suffix() {
+        // -v alone isn't a version
+        assert_eq!(next_version_name("foo-v"), "foo-v-v2");
+        // Trailing letters after -v aren't a version
+        assert_eq!(next_version_name("foo-vault"), "foo-vault-v2");
+    }
 }
 
 fn parse_tier(s: &str) -> Tier {
