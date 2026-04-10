@@ -11,7 +11,6 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-
 pub fn run(name: &str, copy: bool) -> Result<(), String> {
     let conn = crate::util::db()?;
 

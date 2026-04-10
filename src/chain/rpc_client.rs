@@ -55,6 +55,7 @@ pub fn eth_block_number(rpc_url: &str) -> Result<u64, String> {
 
 /// One asset transfer record returned by alchemy_getAssetTransfers.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct AssetTransfer {
     pub hash: String,
     pub block_num: u64,
@@ -106,7 +107,11 @@ pub fn alchemy_get_asset_transfers(
 
     let mut out = Vec::with_capacity(transfers.len());
     for t in transfers {
-        let hash = t.get("hash").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let hash = t
+            .get("hash")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let block_num = t
             .get("blockNum")
             .and_then(|v| v.as_str())
@@ -115,8 +120,16 @@ pub fn alchemy_get_asset_transfers(
                 u64::from_str_radix(stripped, 16).ok()
             })
             .unwrap_or(0);
-        let from = t.get("from").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let to = t.get("to").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let from = t
+            .get("from")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let to = t
+            .get("to")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let value_num = t.get("value").and_then(|v| v.as_f64());
         let asset = t.get("asset").and_then(|v| v.as_str()).map(String::from);
         let category = t
@@ -162,7 +175,11 @@ pub fn sol_get_signatures(rpc_url: &str, address: &str) -> Result<Vec<SolSignatu
 
     let mut out = Vec::with_capacity(sigs.len());
     for s in sigs {
-        let signature = s.get("signature").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let signature = s
+            .get("signature")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let slot = s.get("slot").and_then(|v| v.as_u64()).unwrap_or(0);
         let block_time = s.get("blockTime").and_then(|v| v.as_i64());
         out.push(SolSignature {

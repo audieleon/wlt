@@ -1,7 +1,9 @@
 //! `wlt ls` — list wallets with optional filters.
 
-use comfy_table::{modifiers::UTF8_ROUND_CORNERS, presets::UTF8_FULL, Attribute, Cell, Color, ContentArrangement, Table};
-
+use comfy_table::{
+    modifiers::UTF8_ROUND_CORNERS, presets::UTF8_FULL, Attribute, Cell, Color, ContentArrangement,
+    Table,
+};
 
 pub fn run(
     tier: Option<String>,
@@ -151,14 +153,19 @@ fn print_table(owner: &str, wallets: &[&WalletRow]) {
 
     for w in wallets {
         let status_icon = match w.status.as_str() {
-            "compromised" => Cell::new("✗").fg(Color::White).bg(Color::Red).add_attribute(Attribute::Bold),
+            "compromised" => Cell::new("✗")
+                .fg(Color::White)
+                .bg(Color::Red)
+                .add_attribute(Attribute::Bold),
             "retired" => Cell::new("○").add_attribute(Attribute::Dim),
             "winding-down" => Cell::new("◌").fg(Color::Yellow),
             _ => Cell::new("●").fg(Color::Green),
         };
 
         let tier_cell = match w.tier.as_str() {
-            "vault" => Cell::new("vault").fg(Color::Cyan).add_attribute(Attribute::Bold),
+            "vault" => Cell::new("vault")
+                .fg(Color::Cyan)
+                .add_attribute(Attribute::Bold),
             "warm" => Cell::new("warm").fg(Color::Yellow),
             "hot" => Cell::new("hot").fg(Color::Red),
             "burner" => Cell::new("burner").fg(Color::Magenta),

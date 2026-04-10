@@ -1,11 +1,10 @@
 //! `wlt key` family — manage private keys for tracked wallets.
 //!
-//! - `wlt key import`         Import a wallet from a seed phrase or
-//!                            private key. Derives the address, prompts
-//!                            for metadata, saves to local DB.
-//! - `wlt key store <name>`   For an existing tracked wallet, prompt
-//!                            for the key and stage it for Bitwarden.
-//! - `wlt key check [name]`   Show key storage status for one or all.
+//! - `wlt key import`: Import a wallet from a seed phrase or private
+//!   key. Derives the address, prompts for metadata, saves to local DB.
+//! - `wlt key store <name>`: For an existing tracked wallet, prompt for
+//!   the key and stage it for Bitwarden.
+//! - `wlt key check [name]`: Show key storage status for one or all.
 //!
 //! Secrets are NEVER accepted on the command line. They are always
 //! read from stdin via interactive prompts so they don't end up in
@@ -37,7 +36,10 @@ pub fn import() -> Result<(), String> {
     // Step 1: What kind of input?
     let kind = prompt::ask_choice(
         "What are you importing?",
-        &["BIP-39 seed phrase (12 or 24 words)", "Raw private key (hex)"],
+        &[
+            "BIP-39 seed phrase (12 or 24 words)",
+            "Raw private key (hex)",
+        ],
         Some(0),
     );
 
@@ -96,6 +98,7 @@ pub fn import() -> Result<(), String> {
 
     let tier = prompt_tier();
     let owner = prompt::ask("Owner", Some("personal"));
+    crate::util::validate_owner(&owner)?;
 
     // Step 4: Key disposition
     let disposition = prompt::ask_key_disposition();
@@ -358,7 +361,11 @@ pub fn store(name: &str) -> Result<(), String> {
     .ok();
 
     println!();
-    println!("{} {} marked for Bitwarden key storage", "✓".green(), name.bold());
+    println!(
+        "{} {} marked for Bitwarden key storage",
+        "✓".green(),
+        name.bold()
+    );
     crate::util::print_sync_hint();
     Ok(())
 }
@@ -377,7 +384,8 @@ pub fn check(name: Option<String>) -> Result<(), String> {
         .prepare(query)
         .map_err(|e| format!("Query error: {}", e))?;
 
-    let rows: Vec<(String, String, String, String, String, Option<String>)> = if let Some(n) = &name {
+    let rows: Vec<(String, String, String, String, String, Option<String>)> = if let Some(n) = &name
+    {
         stmt.query_map([n], |row| {
             Ok((
                 row.get(0)?,
@@ -421,7 +429,11 @@ pub fn check(name: Option<String>) -> Result<(), String> {
         if concern {
             concerns += 1;
         }
-        let icon = if concern { "⚠".yellow() } else { "✓".green() };
+        let icon = if concern {
+            "⚠".yellow()
+        } else {
+            "✓".green()
+        };
         let storage_label = format_storage(key_storage);
         let backup = match seed_ref {
             Some(s) if !s.is_empty() => format!(" [seed: {}]", s).dimmed().to_string(),
@@ -438,7 +450,12 @@ pub fn check(name: Option<String>) -> Result<(), String> {
     }
     println!();
     if concerns > 0 {
-        println!("{} {} wallet{} need attention", "⚠".yellow(), concerns, if concerns == 1 { "" } else { "s" });
+        println!(
+            "{} {} wallet{} need attention",
+            "⚠".yellow(),
+            concerns,
+            if concerns == 1 { "" } else { "s" }
+        );
     } else {
         println!("{} all wallets have key storage configured", "✓".green());
     }
@@ -462,7 +479,11 @@ fn is_concerning(tier: &str, status: &str, key_storage: &str, seed_ref: &Option<
         return false;
     }
     // Vault wallets should have either physical seed backup or be a multisig
-    if tier == "vault" && key_storage != "none" && key_storage != "seed-only" && seed_ref.as_deref().unwrap_or("").is_empty() {
+    if tier == "vault"
+        && key_storage != "none"
+        && key_storage != "seed-only"
+        && seed_ref.as_deref().unwrap_or("").is_empty()
+    {
         return true;
     }
     // Hot wallets should have SOMETHING configured

@@ -17,6 +17,7 @@ use crate::model::ChainFamily;
 
 /// One supported chain.
 #[derive(Debug, Clone)]
+#[allow(dead_code)] // chain_id and explorer are public API for future use
 pub struct Chain {
     /// Canonical short name. Used everywhere as the chain identifier.
     pub id: &'static str,
@@ -267,16 +268,19 @@ pub fn get(id: &str) -> Option<&'static Chain> {
 }
 
 /// All chains in a given family.
+#[allow(dead_code)]
 pub fn family(f: ChainFamily) -> impl Iterator<Item = &'static Chain> {
     CHAINS.iter().filter(move |c| c.family == f)
 }
 
 /// All mainnet chains.
+#[allow(dead_code)]
 pub fn mainnets() -> impl Iterator<Item = &'static Chain> {
     CHAINS.iter().filter(|c| !c.testnet)
 }
 
 /// All testnet chains.
+#[allow(dead_code)]
 pub fn testnets() -> impl Iterator<Item = &'static Chain> {
     CHAINS.iter().filter(|c| c.testnet)
 }
@@ -322,7 +326,7 @@ mod tests {
     fn lookup_canonical_chains() {
         assert_eq!(get("eth").unwrap().display, "Ethereum");
         assert_eq!(get("ETH").unwrap().display, "Ethereum"); // case-insensitive
-        assert_eq!(get("base-sepolia").unwrap().testnet, true);
+        assert!(get("base-sepolia").unwrap().testnet);
         assert_eq!(get("hedera").unwrap().alchemy_network, None);
         assert!(get("nonexistent").is_none());
     }

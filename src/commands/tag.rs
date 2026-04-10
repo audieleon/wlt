@@ -6,7 +6,6 @@
 use chrono::Local;
 use colored::Colorize;
 
-
 pub fn add(name: &str, tag: &str) -> Result<(), String> {
     let tag = tag.trim();
     if tag.is_empty() {
@@ -19,11 +18,9 @@ pub fn add(name: &str, tag: &str) -> Result<(), String> {
     let conn = crate::util::db()?;
 
     let current: String = conn
-        .query_row(
-            "SELECT tags FROM wallets WHERE name = ?1",
-            [name],
-            |row| row.get(0),
-        )
+        .query_row("SELECT tags FROM wallets WHERE name = ?1", [name], |row| {
+            row.get(0)
+        })
         .map_err(|_| crate::util::wallet_not_found(&conn, name))?;
 
     let mut tags: Vec<String> = split_tags(&current);
@@ -50,11 +47,9 @@ pub fn remove(name: &str, tag: &str) -> Result<(), String> {
     let conn = crate::util::db()?;
 
     let current: String = conn
-        .query_row(
-            "SELECT tags FROM wallets WHERE name = ?1",
-            [name],
-            |row| row.get(0),
-        )
+        .query_row("SELECT tags FROM wallets WHERE name = ?1", [name], |row| {
+            row.get(0)
+        })
         .map_err(|_| crate::util::wallet_not_found(&conn, name))?;
 
     let mut tags: Vec<String> = split_tags(&current);

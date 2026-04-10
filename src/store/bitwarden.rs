@@ -67,9 +67,7 @@ pub fn check_installed() -> bool {
 /// Check if the user is currently logged in and the vault is unlocked.
 /// Returns the session key if unlocked.
 pub fn get_status() -> BwStatus {
-    let output = Command::new("bw")
-        .args(["status"])
-        .output();
+    let output = Command::new("bw").args(["status"]).output();
 
     match output {
         Ok(out) if out.status.success() => {
@@ -104,6 +102,7 @@ struct BwStatusResponse {
 }
 
 /// Unlock the vault interactively. Returns the session key.
+#[allow(dead_code)]
 pub fn unlock() -> Result<String, String> {
     // bw unlock outputs a line like:
     // export BW_SESSION="..."
@@ -128,6 +127,7 @@ pub fn unlock() -> Result<String, String> {
 }
 
 /// Login to Bitwarden interactively.
+#[allow(dead_code)]
 pub fn login() -> Result<(), String> {
     let status = Command::new("bw")
         .args(["login"])
@@ -181,8 +181,8 @@ pub fn create_item(session: &str, item: &BwItem) -> Result<String, String> {
     let json = serde_json::to_string(item).map_err(|e| format!("Failed to serialize: {}", e))?;
     let encoded = base64_encode(&json);
     let output = bw_cmd(session, &["create", "item", &encoded])?;
-    let created: BwItem =
-        serde_json::from_str(&output).map_err(|e| format!("Failed to parse created item: {}", e))?;
+    let created: BwItem = serde_json::from_str(&output)
+        .map_err(|e| format!("Failed to parse created item: {}", e))?;
     Ok(created.id.unwrap_or_default())
 }
 

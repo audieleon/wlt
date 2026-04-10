@@ -14,7 +14,15 @@ pub fn run(name: &str) -> Result<(), String> {
     let conn = crate::util::db()?;
 
     // Load the existing wallet's full metadata so we can carry it over
-    let row: (String, String, String, String, String, Option<String>, String) = conn
+    let row: (
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+    ) = conn
         .query_row(
             "SELECT name, owner, tier, chain_family, key_storage, env_var, tags
              FROM wallets WHERE name = ?1",
@@ -96,7 +104,9 @@ pub fn run(name: &str) -> Result<(), String> {
             println!();
             println!(
                 "{}",
-                "⚠ Copy your .env line now. The key will not be shown again.".yellow().bold()
+                "⚠ Copy your .env line now. The key will not be shown again."
+                    .yellow()
+                    .bold()
             );
         }
         (KeyStorage::Bitwarden, None)
@@ -247,4 +257,3 @@ mod tests {
         assert_eq!(next_version_name("foo-vault"), "foo-vault-v2");
     }
 }
-

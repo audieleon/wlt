@@ -74,7 +74,7 @@ pub fn run(
         None => {
             let default = match wallet_type {
                 WalletType::Safe | WalletType::Squads => 0, // multisigs default to vault
-                _ => 2,                                      // EOAs default to hot
+                _ => 2,                                     // EOAs default to hot
             };
             let choice =
                 prompt::ask_choice("Tier", &["vault", "warm", "hot", "burner"], Some(default));
@@ -90,6 +90,7 @@ pub fn run(
 
     // Step 5: Owner
     let owner = owner_arg.unwrap_or_else(|| prompt::ask("Owner", Some("personal")));
+    crate::util::validate_owner(&owner)?;
 
     // Step 6: Multisig threshold
     let threshold = match wallet_type {
@@ -135,16 +136,16 @@ pub fn run(
 
     let wallet = Wallet {
         name: name.clone(),
-        tier: tier.clone(),
-        wallet_type: wallet_type.clone(),
-        chain_family: chain_family.clone(),
+        tier,
+        wallet_type,
+        chain_family,
         chains_deployed: Vec::new(),
         chains_planned: Vec::new(),
         address: address.clone(),
         owner: owner.clone(),
         status: Status::Active,
         origin: Origin::Imported,
-        key_storage: key_storage.clone(),
+        key_storage,
         threshold: threshold.clone(),
         signers: Vec::new(),
         identities: Vec::new(),
@@ -252,4 +253,3 @@ fn validate_address(chain: &ChainFamily, address: &str) -> Result<(), String> {
     }
     Ok(())
 }
-

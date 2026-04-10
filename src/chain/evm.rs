@@ -51,10 +51,10 @@ pub fn generate_with_mnemonic() -> EvmWalletWithSeed {
     // BIP-39 seed (no passphrase) → BIP-44 derivation m/44'/60'/0'/0/0
     let seed = mnemonic.to_seed("");
     let path: DerivationPath = "m/44'/60'/0'/0/0".parse().expect("valid derivation path");
-    let child_xprv = bip32::XPrv::derive_from_path(seed, &path)
-        .expect("derivation should not fail");
+    let child_xprv =
+        bip32::XPrv::derive_from_path(seed, &path).expect("derivation should not fail");
 
-    let signing_key = SigningKey::from_bytes(&child_xprv.private_key().to_bytes().into())
+    let signing_key = SigningKey::from_bytes(&child_xprv.private_key().to_bytes())
         .expect("derived key should be valid");
 
     let address = address_from_signing_key(&signing_key);
@@ -83,8 +83,8 @@ pub fn generate_raw() -> EvmKeypair {
 /// Derive an EVM wallet from an existing BIP-39 mnemonic phrase.
 /// Uses the standard m/44'/60'/0'/0/0 derivation path.
 pub fn from_mnemonic(phrase: &str) -> Result<EvmWalletWithSeed, String> {
-    let mnemonic = Mnemonic::parse(phrase.trim())
-        .map_err(|e| format!("Invalid mnemonic: {}", e))?;
+    let mnemonic =
+        Mnemonic::parse(phrase.trim()).map_err(|e| format!("Invalid mnemonic: {}", e))?;
     let mnemonic_phrase = mnemonic.to_string();
 
     let seed = mnemonic.to_seed("");
@@ -94,7 +94,7 @@ pub fn from_mnemonic(phrase: &str) -> Result<EvmWalletWithSeed, String> {
     let child_xprv = bip32::XPrv::derive_from_path(seed, &path)
         .map_err(|e| format!("Derivation failed: {}", e))?;
 
-    let signing_key = SigningKey::from_bytes(&child_xprv.private_key().to_bytes().into())
+    let signing_key = SigningKey::from_bytes(&child_xprv.private_key().to_bytes())
         .map_err(|e| format!("Invalid derived key: {}", e))?;
 
     let address = address_from_signing_key(&signing_key);
@@ -225,6 +225,9 @@ mod tests {
     #[test]
     fn mnemonic_is_deterministic() {
         // Same mnemonic must always produce the same address.
+        // PUBLIC TEST VECTOR — do not use this phrase for any wallet
+        // holding funds. The 24-word "abandon...art" mnemonic is the
+        // canonical BIP-39 test vector and is publicly known.
         let mnemonic_str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
 
         let derive = |s: &str| -> String {
@@ -232,7 +235,7 @@ mod tests {
             let seed = m.to_seed("");
             let path: DerivationPath = "m/44'/60'/0'/0/0".parse().unwrap();
             let child = bip32::XPrv::derive_from_path(seed, &path).unwrap();
-            let sk = SigningKey::from_bytes(&child.private_key().to_bytes().into()).unwrap();
+            let sk = SigningKey::from_bytes(&child.private_key().to_bytes()).unwrap();
             address_from_signing_key(&sk)
         };
 
@@ -308,6 +311,9 @@ mod tests {
         assert!(from_private_key("0xZZ").is_err());
         assert!(from_private_key("0x123").is_err());
         assert!(from_private_key("").is_err());
-        assert!(from_private_key("0xnothex0123456789nothex0123456789nothex0123456789nothex0123456789").is_err());
+        assert!(from_private_key(
+            "0xnothex0123456789nothex0123456789nothex0123456789nothex0123456789"
+        )
+        .is_err());
     }
 }

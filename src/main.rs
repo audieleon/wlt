@@ -1,3 +1,9 @@
+// wlt is pure-safe Rust. Forbid `unsafe` blocks anywhere in the
+// crate to maintain that property as a hard invariant — any future
+// PR adding `unsafe` will fail to compile until it's reviewed and
+// the forbid is explicitly relaxed.
+#![forbid(unsafe_code)]
+
 mod chain;
 mod commands;
 mod format;
@@ -7,13 +13,28 @@ mod store;
 mod term;
 mod util;
 
+use std::io::IsTerminal;
+
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(
     name = "wlt",
     about = "Personal wallet management — create, track, and audit crypto wallets",
-    long_about = None,
+    long_about = "Personal wallet management CLI — create, track, and audit crypto \
+                  wallets across EVM, Solana, and Bitcoin. Bitwarden is the durable \
+                  encrypted store; the local SQLite cache is rebuildable.\n\n\
+                  COMMON WORKFLOWS\n\
+                  ────────────────\n\
+                  First-time setup:    wlt init\n\
+                  Track an address:    wlt register evm <name> --address 0x...\n\
+                  Import a wallet:     wlt key import     (interactive, reads from stdin)\n\
+                  Browse:              wlt ls / wlt show / wlt tui\n\
+                  Look up an address:  wlt screen <addr> --ens --sanctions\n\
+                  Sync to Bitwarden:   wlt sync --push\n\
+                  Health check:        wlt audit\n\
+                  Emergency runbook:   wlt emergency\n\n\
+                  See `wlt <command> --help` for any specific command.",
     version,
 )]
 struct Cli {
@@ -419,6 +440,15 @@ enum ContactAction {
 }
 
 fn main() {
+    // Disable ANSI color output when stdout is not a terminal (piped or
+    // redirected) so `wlt ls | grep vault` doesn't get escape codes in
+    // grep's input. The `colored` crate also auto-disables when NO_COLOR
+    // is set in the environment, so respecting both means we behave
+    // like every other modern CLI (cargo, ripgrep, fd).
+    if !std::io::stdout().is_terminal() {
+        colored::control::set_override(false);
+    }
+
     let cli = Cli::parse();
 
     match cli.command {
@@ -457,8 +487,7 @@ fn main() {
                 status,
                 software,
             } => {
-                if let Err(e) =
-                    commands::ls::run(tier, owner, chain, device, tag, status, software)
+                if let Err(e) = commands::ls::run(tier, owner, chain, device, tag, status, software)
                 {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
@@ -507,8 +536,7 @@ fn main() {
                 software,
                 device,
             } => {
-                if let Err(e) = commands::create::run(chain, name, tier, owner, software, device)
-                {
+                if let Err(e) = commands::create::run(chain, name, tier, owner, software, device) {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }
@@ -708,7 +736,9 @@ fn main() {
             Commands::Signer { action } => {
                 let result = match action {
                     SignerAction::Add { multisig } => commands::signer::add(&multisig),
-                    SignerAction::Rm { multisig, name } => commands::signer::remove(&multisig, &name),
+                    SignerAction::Rm { multisig, name } => {
+                        commands::signer::remove(&multisig, &name)
+                    }
                     SignerAction::Update {
                         multisig,
                         name,

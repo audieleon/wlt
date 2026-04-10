@@ -2,7 +2,7 @@
 
 use colored::Colorize;
 
-
+#[allow(clippy::type_complexity)]
 pub fn run(
     name: Option<String>,
     search: Option<String>,

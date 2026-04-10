@@ -42,11 +42,11 @@ impl AppConfig {
         }
         let content = std::fs::read_to_string(&path)
             .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
-        toml::from_str(&content)
-            .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))
+        toml::from_str(&content).map_err(|e| format!("Failed to parse {}: {}", path.display(), e))
     }
 
-    /// Write config.toml.
+    /// Write config.toml. File is chmod'd to 0600 because it may
+    /// contain API keys (chainalysis, etherscan).
     pub fn save(&self) -> Result<(), String> {
         let path = config_path();
         if let Some(parent) = path.parent() {
@@ -57,6 +57,7 @@ impl AppConfig {
             .map_err(|e| format!("Failed to serialize config: {}", e))?;
         std::fs::write(&path, content)
             .map_err(|e| format!("Failed to write {}: {}", path.display(), e))?;
+        crate::util::restrict_file_permissions(&path);
         Ok(())
     }
 
@@ -101,7 +102,9 @@ pub fn resolve(key: &str) -> Option<String> {
             return Some(v);
         }
     }
-    AppConfig::load().ok().and_then(|c| c.get(key).map(String::from))
+    AppConfig::load()
+        .ok()
+        .and_then(|c| c.get(key).map(String::from))
 }
 
 #[cfg(test)]

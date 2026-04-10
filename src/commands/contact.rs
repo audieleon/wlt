@@ -4,7 +4,6 @@
 use chrono::Local;
 use colored::Colorize;
 
-
 pub fn add(name: &str, address: &str, label: Option<String>) -> Result<(), String> {
     let conn = crate::util::db()?;
 
@@ -72,9 +71,7 @@ pub fn list() -> Result<(), String> {
     let conn = crate::util::db()?;
 
     let mut stmt = conn
-        .prepare(
-            "SELECT name, address, label, chain_family, added FROM contacts ORDER BY name",
-        )
+        .prepare("SELECT name, address, label, chain_family, added FROM contacts ORDER BY name")
         .map_err(|e| format!("Query error: {}", e))?;
 
     let rows: Vec<(String, String, String, String, String)> = stmt
@@ -116,6 +113,10 @@ pub fn list() -> Result<(), String> {
         println!("    {} {}", "added:".dimmed(), added.dimmed());
     }
     println!();
-    println!("{} contact{}", rows.len(), if rows.len() == 1 { "" } else { "s" });
+    println!(
+        "{} contact{}",
+        rows.len(),
+        if rows.len() == 1 { "" } else { "s" }
+    );
     Ok(())
 }

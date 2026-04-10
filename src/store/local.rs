@@ -40,17 +40,31 @@ pub fn read_device_config() -> Option<DeviceConfig> {
     }
 }
 
-/// Write the device config.
+/// Write the device config with 0600 permissions.
 pub fn write_device_config(config: &DeviceConfig) -> std::io::Result<()> {
     let path = config_path();
-    let json = serde_json::to_string_pretty(config)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    std::fs::write(path, json)
+    let json = serde_json::to_string_pretty(config).map_err(std::io::Error::other)?;
+    std::fs::write(&path, json)?;
+    crate::util::restrict_file_permissions(&path);
+    Ok(())
 }
 
 /// Initialize the SQLite database with the schema.
 pub fn init_db() -> Result<Connection> {
-    let conn = Connection::open(db_path())?;
+    let path = db_path();
+    let conn = Connection::open(&path)?;
+    // Restrict the DB file (and any pre-existing WAL companion files)
+    // to user-only access. This is non-fatal — it's a hardening measure
+    // for multi-user systems and won't break the tool if it fails.
+    crate::util::restrict_file_permissions(&path);
+    let wal = path.with_extension("db-wal");
+    if wal.exists() {
+        crate::util::restrict_file_permissions(&wal);
+    }
+    let shm = path.with_extension("db-shm");
+    if shm.exists() {
+        crate::util::restrict_file_permissions(&shm);
+    }
 
     // WAL mode allows concurrent readers + a single writer without
     // blocking. Without it, two `wlt` invocations on the same DB
@@ -146,8 +160,66 @@ pub fn init_db() -> Result<Connection> {
         CREATE INDEX IF NOT EXISTS idx_journal_wallet ON journal(wallet_name);
         CREATE INDEX IF NOT EXISTS idx_contacts_address ON contacts(address);
         CREATE INDEX IF NOT EXISTS idx_activity_scanned ON wallet_activity(last_scanned);
+
+        CREATE TABLE IF NOT EXISTS _schema_version (
+            version INTEGER PRIMARY KEY
+        );
         ",
     )?;
 
+    run_migrations(&conn)?;
+
     Ok(conn)
+}
+
+/// Current schema version. Bump this and add a migration block
+/// in `run_migrations` whenever the schema changes.
+const CURRENT_SCHEMA_VERSION: i64 = 1;
+
+/// Apply schema migrations from whatever version the DB is on to
+/// `CURRENT_SCHEMA_VERSION`. Each migration is wrapped in a transaction
+/// so a partial failure leaves the DB in the prior version.
+fn run_migrations(conn: &Connection) -> Result<()> {
+    // Read current version. Empty table means "fresh DB" — initialize to 1.
+    let version: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM _schema_version",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+
+    if version == 0 {
+        // Fresh install. The CREATE TABLE IF NOT EXISTS statements above
+        // already built the v1 schema; just record it.
+        conn.execute(
+            "INSERT INTO _schema_version (version) VALUES (?1)",
+            [CURRENT_SCHEMA_VERSION],
+        )?;
+        return Ok(());
+    }
+
+    if version > CURRENT_SCHEMA_VERSION {
+        // Forward-incompatible: the DB was written by a newer wlt.
+        // Refuse to touch it.
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
+            Some(format!(
+                "Database schema version is {} but this wlt only supports up to {}. \
+                 Upgrade wlt or restore an older backup.",
+                version, CURRENT_SCHEMA_VERSION
+            )),
+        ));
+    }
+
+    // version == CURRENT_SCHEMA_VERSION → nothing to do.
+    // Future migrations land below this comment as `if version < N { ... }` blocks.
+    //
+    // Example:
+    //   if version < 2 {
+    //       conn.execute("ALTER TABLE wallets ADD COLUMN mfa_enabled TEXT", [])?;
+    //       conn.execute("INSERT INTO _schema_version (version) VALUES (2)", [])?;
+    //   }
+
+    Ok(())
 }

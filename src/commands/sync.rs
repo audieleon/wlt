@@ -35,8 +35,7 @@ pub fn run(
     if unlock {
         let path = local::data_dir().join("sync.lock");
         if path.exists() {
-            std::fs::remove_file(&path)
-                .map_err(|e| format!("Failed to remove lock: {}", e))?;
+            std::fs::remove_file(&path).map_err(|e| format!("Failed to remove lock: {}", e))?;
             println!("{} stale sync.lock removed", "✓".green());
         } else {
             println!("{}", "no lock file found".dimmed());
@@ -46,7 +45,11 @@ pub fn run(
     // Take an exclusive sync lock so two `wlt sync` invocations can't
     // race to create duplicate Bitwarden items. Skip the lock entirely
     // for dry-run since dry-run doesn't write anything.
-    let _lock = if dry_run { None } else { Some(SyncLock::acquire()?) };
+    let _lock = if dry_run {
+        None
+    } else {
+        Some(SyncLock::acquire()?)
+    };
 
     // Need an active session
     let session = std::env::var("BW_SESSION")
@@ -57,7 +60,9 @@ pub fn run(
 
     // Confirm session is actually unlocked
     if bw::get_status() != bw::BwStatus::Unlocked {
-        return Err("Bitwarden vault is locked. Run: export BW_SESSION=$(bw unlock --raw)".to_string());
+        return Err(
+            "Bitwarden vault is locked. Run: export BW_SESSION=$(bw unlock --raw)".to_string(),
+        );
     }
 
     if dry_run {
@@ -110,8 +115,8 @@ fn write_local_backup() -> Result<(), String> {
     let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let path = local::data_dir().join(format!("backup-{}.csv", timestamp));
 
-    let mut file = std::fs::File::create(&path)
-        .map_err(|e| format!("Failed to create backup file: {}", e))?;
+    let mut file =
+        std::fs::File::create(&path).map_err(|e| format!("Failed to create backup file: {}", e))?;
 
     writeln!(
         file,
@@ -128,9 +133,7 @@ fn write_local_backup() -> Result<(), String> {
         )
         .map_err(|e| format!("Query error: {}", e))?;
 
-    let mut rows = stmt
-        .query([])
-        .map_err(|e| format!("Query error: {}", e))?;
+    let mut rows = stmt.query([]).map_err(|e| format!("Query error: {}", e))?;
 
     let mut count = 0;
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
@@ -214,10 +217,7 @@ fn preview_push(session: &str) -> Result<(), String> {
     }
 
     println!();
-    println!(
-        "Would push: {} new, {} updated",
-        new_count, update_count
-    );
+    println!("Would push: {} new, {} updated", new_count, update_count);
     Ok(())
 }
 
@@ -293,7 +293,12 @@ fn preview_delete(session: &str) -> Result<(), String> {
             if !is_wlt || local_names.contains(&item.name) {
                 continue;
             }
-            println!("  {} {} {}", "✗".red(), folder.name.dimmed(), item.name.cyan());
+            println!(
+                "  {} {} {}",
+                "✗".red(),
+                folder.name.dimmed(),
+                item.name.cyan()
+            );
             orphans += 1;
         }
     }
@@ -480,17 +485,23 @@ fn delete_orphaned_bitwarden_items(session: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    println!("  Found {} orphaned item{}:", orphans.len(), if orphans.len() == 1 { "" } else { "s" });
+    println!(
+        "  Found {} orphaned item{}:",
+        orphans.len(),
+        if orphans.len() == 1 { "" } else { "s" }
+    );
     for (folder, name, _) in &orphans {
         println!("    {} {} {}", "✗".red(), folder.dimmed(), name.cyan());
     }
     println!();
     println!(
         "{}",
-        "These items will be moved to Bitwarden's trash (recoverable for ~30 days)."
-            .yellow()
+        "These items will be moved to Bitwarden's trash (recoverable for ~30 days).".yellow()
     );
-    print!("Proceed? Type the number {} to confirm: ", orphans.len().to_string().bold());
+    print!(
+        "Proceed? Type the number {} to confirm: ",
+        orphans.len().to_string().bold()
+    );
     io::stdout().flush().ok();
 
     let mut input = String::new();
@@ -589,7 +600,14 @@ fn pull_from_bitwarden(session: &str) -> Result<(), String> {
                 .and_then(|l| l.username.clone())
                 .unwrap_or_default();
 
-            insert_wallet(&conn, &item.name, &address, item.id.as_deref(), &folder.id, &parsed)?;
+            insert_wallet(
+                &conn,
+                &item.name,
+                &address,
+                item.id.as_deref(),
+                &folder.id,
+                &parsed,
+            )?;
             println!("  {} {}", "↓".cyan(), item.name);
             total += 1;
         }
@@ -757,7 +775,10 @@ fn load_wallet(conn: &Connection, name: &str) -> Result<Wallet, String> {
                     owner: row.get(7)?,
                     status: row.get::<_, String>(8)?.parse().unwrap_or(Status::Active),
                     origin: row.get::<_, String>(9)?.parse().unwrap_or(Origin::Created),
-                    key_storage: row.get::<_, String>(10)?.parse().unwrap_or(KeyStorage::None),
+                    key_storage: row
+                        .get::<_, String>(10)?
+                        .parse()
+                        .unwrap_or(KeyStorage::None),
                     threshold: row.get(11)?,
                     signers: Vec::new(),
                     identities: Vec::new(),
@@ -799,9 +820,7 @@ fn load_wallet(conn: &Connection, name: &str) -> Result<Wallet, String> {
 
     // Load identities
     let mut id_stmt = conn
-        .prepare(
-            "SELECT identity_type, value, expires FROM identities WHERE wallet_name = ?1",
-        )
+        .prepare("SELECT identity_type, value, expires FROM identities WHERE wallet_name = ?1")
         .map_err(|e| format!("Query error: {}", e))?;
     wallet.identities = id_stmt
         .query_map([name], |row| {

@@ -71,8 +71,7 @@ pub fn run(
         Some("burner") => Tier::Burner,
         Some(other) => return Err(format!("Unknown tier: {}", other)),
         None => {
-            let choice =
-                prompt::ask_choice("Tier", &["vault", "warm", "hot", "burner"], Some(2));
+            let choice = prompt::ask_choice("Tier", &["vault", "warm", "hot", "burner"], Some(2));
             match choice.as_str() {
                 "vault" => Tier::Vault,
                 "warm" => Tier::Warm,
@@ -85,6 +84,7 @@ pub fn run(
 
     // Step 4: Owner
     let owner = owner_arg.unwrap_or_else(|| prompt::ask("Owner", Some("personal")));
+    crate::util::validate_owner(&owner)?;
 
     // Step 5: Generate keypair
     // Burners get a raw key (no mnemonic — key goes to Bitwarden).
@@ -151,7 +151,9 @@ pub fn run(
             println!();
             println!(
                 "{}",
-                "⚠ Copy your .env line now. The key will not be shown again.".yellow().bold()
+                "⚠ Copy your .env line now. The key will not be shown again."
+                    .yellow()
+                    .bold()
             );
             Some(env_name)
         };
@@ -250,10 +252,7 @@ pub fn run(
         println!("  Software: {}", sw);
     }
     println!();
-    println!(
-        "{}",
-        "Run `wlt sync` to push to Bitwarden.".dimmed()
-    );
+    println!("{}", "Run `wlt sync` to push to Bitwarden.".dimmed());
 
     Ok(())
 }

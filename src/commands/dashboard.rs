@@ -58,10 +58,7 @@ pub fn run() -> Result<(), String> {
         .query_row("SELECT COUNT(*) FROM wallets", [], |row| row.get(0))
         .unwrap_or(0);
     println!();
-    println!(
-        "{} wallets total. `wlt ls` for full list.",
-        total
-    );
+    println!("{} wallets total. `wlt ls` for full list.", total);
 
     // Update last_activity_seen_at to NOW so subsequent runs only
     // highlight what's truly newer.
@@ -87,9 +84,7 @@ fn print_owner_summary(conn: &Connection) -> Result<(), String> {
 
     for (owner, total, compromised) in &rows {
         let comp_note = if *compromised > 0 {
-            format!(" ({} compromised)", compromised)
-                .red()
-                .to_string()
+            format!(" ({} compromised)", compromised).red().to_string()
         } else {
             String::new()
         };
@@ -167,11 +162,7 @@ fn print_activity(rows: &[ActivityRow], last_seen: Option<&str>) {
 
     println!();
     if new_count > 0 {
-        println!(
-            "{} {}",
-            "🔔".to_string(),
-            format!("New activity ({} new):", new_count).bold()
-        );
+        println!("🔔 {}", format!("New activity ({} new):", new_count).bold());
     } else {
         println!("{}", "Recent activity:".dimmed());
     }
@@ -190,7 +181,11 @@ fn print_activity(rows: &[ActivityRow], last_seen: Option<&str>) {
 
         let line = format!(
             "  {} {:<14} {} {:<20} {}",
-            if is_new { "•".green().to_string() } else { " ".to_string() },
+            if is_new {
+                "•".green().to_string()
+            } else {
+                " ".to_string()
+            },
             r.wallet_name.cyan(),
             r.chain.dimmed(),
             nonce_str,

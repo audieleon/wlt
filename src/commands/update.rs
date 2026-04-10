@@ -6,7 +6,6 @@
 use chrono::Local;
 use colored::Colorize;
 
-
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     name: &str,
@@ -47,11 +46,9 @@ pub fn run(
         // a vault wallet to hot or vice versa. Look up the current tier
         // and require explicit confirmation if it differs.
         let current_tier: String = conn
-            .query_row(
-                "SELECT tier FROM wallets WHERE name = ?1",
-                [name],
-                |row| row.get(0),
-            )
+            .query_row("SELECT tier FROM wallets WHERE name = ?1", [name], |row| {
+                row.get(0)
+            })
             .map_err(|e| format!("Failed to read current tier: {}", e))?;
         if current_tier != t && !yes {
             use std::io::{self, Write};

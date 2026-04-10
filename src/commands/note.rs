@@ -3,7 +3,6 @@
 use chrono::Local;
 use colored::Colorize;
 
-
 pub fn run(name: &str, text: &str, tx: Option<String>, tx_chain: String) -> Result<(), String> {
     let conn = crate::util::db()?;
 

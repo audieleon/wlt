@@ -7,14 +7,16 @@
 
 use colored::Colorize;
 
-
 pub fn run() -> Result<(), String> {
     let conn = crate::util::db()?;
 
     println!();
     println!("{}", "═══ EMERGENCY RUNBOOK ═══".red().bold());
     println!();
-    println!("{}", "If a key is compromised or you see unauthorized activity:".bold());
+    println!(
+        "{}",
+        "If a key is compromised or you see unauthorized activity:".bold()
+    );
     println!();
 
     // Step 1
@@ -47,7 +49,10 @@ pub fn run() -> Result<(), String> {
     println!("{} {}", "3.".red().bold(), "SWEEP REMAINING FUNDS".bold());
     println!("     Move what's left to a fresh wallet you control.");
     println!("     Generate one with: {}", "wlt create evm".cyan());
-    println!("     Or import an existing safe address with: {}", "wlt register evm <name>".cyan());
+    println!(
+        "     Or import an existing safe address with: {}",
+        "wlt register evm <name>".cyan()
+    );
     println!();
 
     // Step 4
@@ -66,7 +71,11 @@ pub fn run() -> Result<(), String> {
     println!();
 
     // Step 6
-    println!("{} {}", "6.".red().bold(), "ROTATE RELATED CREDENTIALS".bold());
+    println!(
+        "{} {}",
+        "6.".red().bold(),
+        "ROTATE RELATED CREDENTIALS".bold()
+    );
     println!("     If a seed phrase or backup was exposed, ALL addresses derived");
     println!("     from it are at risk. Replace each one with `wlt replace <name>`.");
     println!();
@@ -79,7 +88,11 @@ pub fn run() -> Result<(), String> {
     println!();
 
     // Step 8
-    println!("{} {}", "8.".red().bold(), "REVIEW THE CHAIN OF CUSTODY".bold());
+    println!(
+        "{} {}",
+        "8.".red().bold(),
+        "REVIEW THE CHAIN OF CUSTODY".bold()
+    );
     println!("     Where was the key when it was used last?");
     println!("     Which device, browser, software, derivation path?");
     println!("     Was the seed phrase ever stored digitally?");
@@ -92,7 +105,10 @@ pub fn run() -> Result<(), String> {
     if !compromised.is_empty() {
         println!("{}", "═══════════════════════".red());
         println!();
-        println!("{}", "⚠ Wallets currently marked compromised:".yellow().bold());
+        println!(
+            "{}",
+            "⚠ Wallets currently marked compromised:".yellow().bold()
+        );
         for (name, address) in &compromised {
             println!("    {} {}", name.cyan(), address.dimmed());
         }
@@ -116,9 +132,9 @@ fn active_wallet_addresses(conn: &rusqlite::Connection) -> Vec<(String, String, 
 }
 
 fn compromised_wallets(conn: &rusqlite::Connection) -> Vec<(String, String)> {
-    let mut stmt = match conn.prepare(
-        "SELECT name, address FROM wallets WHERE status = 'compromised' ORDER BY name",
-    ) {
+    let mut stmt = match conn
+        .prepare("SELECT name, address FROM wallets WHERE status = 'compromised' ORDER BY name")
+    {
         Ok(s) => s,
         Err(_) => return Vec::new(),
     };

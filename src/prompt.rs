@@ -70,6 +70,7 @@ pub fn ask_choice(label: &str, options: &[&str], default: Option<usize>) -> Stri
 }
 
 /// Prompt for yes/no. Returns true for yes.
+#[allow(dead_code)]
 pub fn ask_yn(label: &str, default_yes: bool) -> bool {
     let hint = if default_yes { "Y/n" } else { "y/N" };
     let input = ask(&format!("{} [{}]", label, hint), None);
@@ -86,7 +87,9 @@ pub fn display_mnemonic_once(mnemonic: &str) {
     println!();
     println!(
         "{}",
-        "⚠ SEED PHRASE — write this down NOW. It will not be shown again.".yellow().bold()
+        "⚠ SEED PHRASE — write this down NOW. It will not be shown again."
+            .yellow()
+            .bold()
     );
     println!(
         "{}",
@@ -96,7 +99,7 @@ pub fn display_mnemonic_once(mnemonic: &str) {
 
     let words: Vec<&str> = mnemonic.split_whitespace().collect();
     // Display in numbered columns for easy verification
-    let half = (words.len() + 1) / 2;
+    let half = words.len().div_ceil(2);
     for i in 0..half {
         let left = format!("  {:>2}. {:<12}", i + 1, words[i]);
         if i + half < words.len() {
@@ -115,7 +118,9 @@ pub fn display_key_once(key: &str) {
     println!();
     println!(
         "{}",
-        "⚠ PRIVATE KEY — displaying once, will not be stored or shown again:".yellow().bold()
+        "⚠ PRIVATE KEY — displaying once, will not be stored or shown again:"
+            .yellow()
+            .bold()
     );
     println!();
     println!("  {}", key);

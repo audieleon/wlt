@@ -20,7 +20,11 @@ use rusqlite::Connection;
 use crate::chain::registry::{self, Chain};
 use crate::chain::rpc_client::{self, TransferDirection};
 use crate::model::ChainFamily;
-use crate::store::{local, rpc};
+use crate::store::rpc;
+
+/// Threshold above which `wlt scan` requires explicit confirmation
+/// before making N RPC calls. Protects Alchemy quota and rate limits.
+const SCAN_CONFIRM_THRESHOLD: usize = 50;
 
 pub fn run(
     name: Option<String>,
@@ -62,7 +66,7 @@ pub fn run(
     // threshold is generous (50 RPC calls) — beyond that, ask for
     // confirmation unless --yes was passed or a specific wallet/chain
     // was named.
-    if total_calls > 50 && !yes && name.is_none() && chain_filter.is_none() {
+    if total_calls > SCAN_CONFIRM_THRESHOLD && !yes && name.is_none() && chain_filter.is_none() {
         use std::io::{self, Write};
         println!(
             "{} About to scan {} (wallet × chain) combinations.",
@@ -144,11 +148,13 @@ pub fn run(
                         format!("{}", new_nonce)
                     };
                     let detail_str = detail.unwrap_or_else(|| "no detail".to_string());
+                    let nonce_label = format!("nonce {}", arrow);
+                    let detail_label = format!("({})", detail_str);
                     println!(
                         "    {:<14} {} {}",
                         chain.id.green(),
-                        format!("nonce {}", arrow),
-                        format!("({})", detail_str).dimmed()
+                        nonce_label,
+                        detail_label.dimmed()
                     );
                     total_chains_active += 1;
                     total_new_activity += 1;
@@ -312,18 +318,10 @@ struct EvmDetail {
 
 fn fetch_evm_detail(rpc_url: &str, address: &str) -> Result<EvmDetail, String> {
     // Try outgoing first
-    let outgoing = rpc_client::alchemy_get_asset_transfers(
-        rpc_url,
-        address,
-        TransferDirection::From,
-        1,
-    )?;
-    let incoming = rpc_client::alchemy_get_asset_transfers(
-        rpc_url,
-        address,
-        TransferDirection::To,
-        1,
-    )?;
+    let outgoing =
+        rpc_client::alchemy_get_asset_transfers(rpc_url, address, TransferDirection::From, 1)?;
+    let incoming =
+        rpc_client::alchemy_get_asset_transfers(rpc_url, address, TransferDirection::To, 1)?;
 
     // Pick the most recent of the two
     let latest = match (outgoing.first(), incoming.first()) {
@@ -364,6 +362,7 @@ fn fetch_evm_detail(rpc_url: &str, address: &str) -> Result<EvmDetail, String> {
 
 // ── DB helpers ───────────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 fn upsert_activity(
     conn: &Connection,
     wallet_name: &str,
@@ -384,7 +383,15 @@ fn upsert_activity(
             last_block   = COALESCE(excluded.last_block,   wallet_activity.last_block),
             last_tx_time = COALESCE(excluded.last_tx_time, wallet_activity.last_tx_time),
             last_scanned = excluded.last_scanned",
-        rusqlite::params![wallet_name, chain_id, nonce, tx_hash, block, tx_time, scanned_at],
+        rusqlite::params![
+            wallet_name,
+            chain_id,
+            nonce,
+            tx_hash,
+            block,
+            tx_time,
+            scanned_at
+        ],
     )
     .map_err(|e| format!("Failed to upsert activity: {}", e))?;
     Ok(())
@@ -440,8 +447,8 @@ fn load_target_wallets(conn: &Connection, name: Option<&str>) -> Result<Vec<Targ
             .collect::<Vec<_>>()
     };
 
-    if rows.is_empty() && name.is_some() {
-        return Err(format!("Wallet '{}' not found.", name.unwrap()));
+    if let (true, Some(n)) = (rows.is_empty(), name) {
+        return Err(format!("Wallet '{}' not found.", n));
     }
     Ok(rows)
 }
@@ -454,4 +461,3 @@ fn row_to_target(row: &rusqlite::Row) -> rusqlite::Result<TargetWallet> {
         status: row.get(3)?,
     })
 }
-

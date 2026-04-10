@@ -36,7 +36,7 @@ pub fn suggest_wallet_name(conn: &Connection, target: &str) -> Option<String> {
         .collect();
 
     let target_lower = target.to_lowercase();
-    let max_distance = (target.len() / 3).max(2).min(3);
+    let max_distance = (target.len() / 3).clamp(2, 3);
 
     names
         .into_iter()
@@ -66,9 +66,7 @@ fn levenshtein(a: &str, b: &str) -> usize {
         curr[0] = i + 1;
         for (j, &cb) in b.iter().enumerate() {
             let cost = if ca == cb { 0 } else { 1 };
-            curr[j + 1] = (curr[j] + 1)
-                .min(prev[j + 1] + 1)
-                .min(prev[j] + cost);
+            curr[j + 1] = (curr[j] + 1).min(prev[j + 1] + 1).min(prev[j] + cost);
         }
         std::mem::swap(&mut prev, &mut curr);
     }
@@ -92,6 +90,59 @@ pub fn wallet_not_found(conn: &Connection, name: &str) -> String {
 pub fn print_sync_hint() {
     println!();
     println!("{}", "Run `wlt sync` to push to Bitwarden.".dimmed());
+}
+
+/// Validate that an `owner` string is safe to use as a Bitwarden folder
+/// name segment. Allows ASCII letters, digits, hyphens, and underscores
+/// only — rejects path separators, dot-traversal, whitespace, and other
+/// special characters that could confuse downstream tools.
+pub fn validate_owner(owner: &str) -> Result<(), String> {
+    if owner.is_empty() {
+        return Err("owner cannot be empty".to_string());
+    }
+    if owner.len() > 64 {
+        return Err("owner cannot exceed 64 characters".to_string());
+    }
+    if !owner
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!(
+            "owner must be ASCII letters, digits, '-', or '_' (got '{}')",
+            owner
+        ));
+    }
+    Ok(())
+}
+
+/// Tighten file permissions on a file containing secrets to user-only
+/// read/write (0600 on Unix). Files holding API keys (rpc.toml,
+/// config.toml), wallet metadata (wallets.db), and the device config
+/// must not be world- or group-readable on multi-user systems.
+///
+/// On Windows this is a no-op — Windows ACLs work differently and the
+/// per-user data dir already restricts access. Failure to chmod is
+/// non-fatal: we log a warning but don't break the operation.
+pub fn restrict_file_permissions(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(metadata) = std::fs::metadata(path) {
+            let mut perms = metadata.permissions();
+            perms.set_mode(0o600);
+            if let Err(e) = std::fs::set_permissions(path, perms) {
+                eprintln!(
+                    "warning: failed to restrict permissions on {}: {}",
+                    path.display(),
+                    e
+                );
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
 }
 
 /// Escape SQL LIKE wildcards (`%`, `_`, `\`) so user input matches literally.
@@ -199,6 +250,24 @@ mod tests {
         let (sql, binds) = q.build();
         assert_eq!(sql, "SELECT * FROM wallets");
         assert!(binds.is_empty());
+    }
+
+    #[test]
+    fn validate_owner_accepts_normal() {
+        assert!(validate_owner("personal").is_ok());
+        assert!(validate_owner("w3").is_ok());
+        assert!(validate_owner("test-acct").is_ok());
+        assert!(validate_owner("acct_42").is_ok());
+    }
+
+    #[test]
+    fn validate_owner_rejects_dangerous() {
+        assert!(validate_owner("").is_err());
+        assert!(validate_owner("../../etc").is_err());
+        assert!(validate_owner("with space").is_err());
+        assert!(validate_owner("with/slash").is_err());
+        assert!(validate_owner("with\\backslash").is_err());
+        assert!(validate_owner(&"a".repeat(65)).is_err());
     }
 
     #[test]

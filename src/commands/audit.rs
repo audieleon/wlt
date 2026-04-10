@@ -16,6 +16,8 @@
 use chrono::{Local, NaiveDate};
 use colored::Colorize;
 
+/// A wallet that hasn't been audited in this many days triggers a warning.
+const STALE_AUDIT_DAYS: i64 = 90;
 
 #[derive(Debug)]
 enum Severity {
@@ -30,6 +32,7 @@ struct Finding {
     message: String,
 }
 
+#[allow(clippy::type_complexity)]
 pub fn run(verbose: bool, brief: bool) -> Result<(), String> {
     let conn = crate::util::db()?;
 
@@ -45,7 +48,17 @@ pub fn run(verbose: bool, brief: bool) -> Result<(), String> {
         )
         .map_err(|e| format!("Query error: {}", e))?;
 
-    let wallets: Vec<(String, String, String, String, String, Option<String>, Option<String>, Option<String>, Option<String>)> = stmt
+    let wallets: Vec<(
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = stmt
         .query_map([], |row| {
             Ok((
                 row.get(0)?,
@@ -65,13 +78,27 @@ pub fn run(verbose: bool, brief: bool) -> Result<(), String> {
 
     let total_wallets = wallets.len();
 
-    for (name, tier, wallet_type, status, key_storage, threshold, last_audit, seed_ref, accept_risk) in &wallets {
+    for (
+        name,
+        tier,
+        wallet_type,
+        status,
+        key_storage,
+        threshold,
+        last_audit,
+        seed_ref,
+        accept_risk,
+    ) in &wallets
+    {
         // Skip dead wallets
         if status == "retired" {
             continue;
         }
 
-        let risk_accepted = accept_risk.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
+        let risk_accepted = accept_risk
+            .as_deref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
 
         // Check 1: compromised wallets — should not be active
         if status == "compromised" {
@@ -109,7 +136,7 @@ pub fn run(verbose: bool, brief: bool) -> Result<(), String> {
         if let Some(audit_str) = last_audit {
             if let Ok(audit_date) = NaiveDate::parse_from_str(audit_str, "%Y-%m-%d") {
                 let days_ago = (today - audit_date).num_days();
-                if days_ago > 90 {
+                if days_ago > STALE_AUDIT_DAYS {
                     findings.push(Finding {
                         severity: Severity::Warning,
                         wallet: name.clone(),
@@ -138,7 +165,8 @@ pub fn run(verbose: bool, brief: bool) -> Result<(), String> {
                 findings.push(Finding {
                     severity: Severity::Warning,
                     wallet: name.clone(),
-                    message: "vault multisig has no signers tracked — add via `wlt signer add`".to_string(),
+                    message: "vault multisig has no signers tracked — add via `wlt signer add`"
+                        .to_string(),
                 });
             }
 
@@ -181,9 +209,18 @@ pub fn run(verbose: bool, brief: bool) -> Result<(), String> {
         .collect();
 
     if brief {
-        let errors = findings.iter().filter(|f| matches!(f.severity, Severity::Error)).count();
-        let warnings = findings.iter().filter(|f| matches!(f.severity, Severity::Warning)).count();
-        let infos = findings.iter().filter(|f| matches!(f.severity, Severity::Info)).count();
+        let errors = findings
+            .iter()
+            .filter(|f| matches!(f.severity, Severity::Error))
+            .count();
+        let warnings = findings
+            .iter()
+            .filter(|f| matches!(f.severity, Severity::Warning))
+            .count();
+        let infos = findings
+            .iter()
+            .filter(|f| matches!(f.severity, Severity::Info))
+            .count();
         println!(
             "{}/{} wallets — {} error{}, {} warning{}{}",
             total_wallets - count_retired(&wallets),
@@ -208,10 +245,18 @@ pub fn run(verbose: bool, brief: bool) -> Result<(), String> {
     println!();
 
     if visible.is_empty() {
-        println!("  {} no concerns found across {} wallet{}", "✓".green(), total_wallets, if total_wallets == 1 { "" } else { "s" });
+        println!(
+            "  {} no concerns found across {} wallet{}",
+            "✓".green(),
+            total_wallets,
+            if total_wallets == 1 { "" } else { "s" }
+        );
         if !verbose {
             println!();
-            println!("{}", "  Pass --verbose to also see info-level notes.".dimmed());
+            println!(
+                "{}",
+                "  Pass --verbose to also see info-level notes.".dimmed()
+            );
         }
         return Ok(());
     }
@@ -225,9 +270,18 @@ pub fn run(verbose: bool, brief: bool) -> Result<(), String> {
         println!("  {} {} {}", icon, f.wallet.cyan(), f.message);
     }
 
-    let errors = visible.iter().filter(|f| matches!(f.severity, Severity::Error)).count();
-    let warnings = visible.iter().filter(|f| matches!(f.severity, Severity::Warning)).count();
-    let infos = visible.iter().filter(|f| matches!(f.severity, Severity::Info)).count();
+    let errors = visible
+        .iter()
+        .filter(|f| matches!(f.severity, Severity::Error))
+        .count();
+    let warnings = visible
+        .iter()
+        .filter(|f| matches!(f.severity, Severity::Warning))
+        .count();
+    let infos = visible
+        .iter()
+        .filter(|f| matches!(f.severity, Severity::Info))
+        .count();
 
     println!();
     println!(
@@ -249,8 +303,19 @@ pub fn run(verbose: bool, brief: bool) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(clippy::type_complexity)]
 fn count_retired(
-    wallets: &[(String, String, String, String, String, Option<String>, Option<String>, Option<String>, Option<String>)],
+    wallets: &[(
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )],
 ) -> usize {
     wallets.iter().filter(|w| w.3 == "retired").count()
 }

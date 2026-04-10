@@ -13,20 +13,21 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 use crossterm::{
-    event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyModifiers},
+    event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyModifiers,
+    },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use ratatui::{
     backend::{Backend, CrosstermBackend},
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style, Stylize},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
     Frame, Terminal,
 };
 use rusqlite::Connection;
-
 
 // ── Public entry point ─────────────────────────────────────────────
 
@@ -153,7 +154,11 @@ impl App {
                 .and_then(|wi| self.wallets.get(*wi).map(|w| w.name.clone()));
             self.apply_filter();
             if let Some(name) = prior_name {
-                if let Some(idx) = self.visible.iter().position(|&i| self.wallets[i].name == name) {
+                if let Some(idx) = self
+                    .visible
+                    .iter()
+                    .position(|&i| self.wallets[i].name == name)
+                {
                     self.list_state.select(Some(idx));
                 }
             }
@@ -255,7 +260,8 @@ fn run_app<B: Backend>(
         if event::poll(Duration::from_millis(200))
             .map_err(|e| format!("Event poll error: {}", e))?
         {
-            if let Event::Key(key) = event::read().map_err(|e| format!("Event read error: {}", e))?
+            if let Event::Key(key) =
+                event::read().map_err(|e| format!("Event read error: {}", e))?
             {
                 if key.kind != event::KeyEventKind::Press {
                     continue;
@@ -280,7 +286,7 @@ fn run_app<B: Backend>(
 }
 
 /// Returns true if the app should quit.
-fn handle_normal_key(app: &mut App, key: KeyEvent, conn: &Connection) -> bool {
+fn handle_normal_key(app: &mut App, key: KeyEvent, _conn: &Connection) -> bool {
     // Clear status message on any keypress so it doesn't linger
     app.status = None;
 
@@ -547,9 +553,9 @@ fn ui(f: &mut Frame, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1),  // header
-            Constraint::Min(0),     // body
-            Constraint::Length(1),  // footer
+            Constraint::Length(1), // header
+            Constraint::Min(0),    // body
+            Constraint::Length(1), // footer
         ])
         .split(f.size());
 
@@ -600,7 +606,9 @@ fn render_confirm_modal(f: &mut Frame, app: &App) {
             Span::styled("  Wallet: ", Style::default().fg(Color::DarkGray)),
             Span::styled(
                 wallet.clone(),
-                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
             ),
         ]),
         Line::from(""),
@@ -627,12 +635,13 @@ fn render_header(f: &mut Frame, area: Rect, app: &App) {
         format!(" wlt — {} of {} wallets ", visible, total)
     };
 
-    let header = Paragraph::new(Line::from(vec![
-        Span::styled(
-            count_text,
-            Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD),
-        ),
-    ]));
+    let header = Paragraph::new(Line::from(vec![Span::styled(
+        count_text,
+        Style::default()
+            .fg(Color::Black)
+            .bg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    )]));
     f.render_widget(header, area);
 }
 
@@ -661,11 +670,11 @@ fn render_wallet_list(f: &mut Frame, area: Rect, app: &App) {
                     format!("{} ", icon),
                     Style::default().fg(icon_color).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!("{:<18} ", truncate(&w.name, 18)), Style::default().fg(Color::White)),
                 Span::styled(
-                    format!("{:<6} ", w.tier),
-                    Style::default().fg(tier_color),
+                    format!("{:<18} ", truncate(&w.name, 18)),
+                    Style::default().fg(Color::White),
                 ),
+                Span::styled(format!("{:<6} ", w.tier), Style::default().fg(tier_color)),
                 Span::styled(
                     format!("{:<5} ", w.wallet_type.to_uppercase()),
                     Style::default().fg(Color::DarkGray),
@@ -709,7 +718,8 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(block, area);
 
     let Some(w) = app.selected_wallet() else {
-        let empty = Paragraph::new("No wallet selected.").style(Style::default().fg(Color::DarkGray));
+        let empty =
+            Paragraph::new("No wallet selected.").style(Style::default().fg(Color::DarkGray));
         f.render_widget(empty, inner);
         return;
     };
@@ -725,19 +735,18 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
                 .bg(Color::Red)
                 .add_modifier(Modifier::BOLD),
         ),
-        "retired" => Span::styled(
-            " ○ retired ",
-            Style::default().fg(Color::DarkGray),
-        ),
-        "winding-down" => Span::styled(
-            " ◌ winding down ",
-            Style::default().fg(Color::Yellow),
-        ),
+        "retired" => Span::styled(" ○ retired ", Style::default().fg(Color::DarkGray)),
+        "winding-down" => Span::styled(" ◌ winding down ", Style::default().fg(Color::Yellow)),
         _ => Span::styled(" ● active ", Style::default().fg(Color::Green)),
     };
 
     lines.push(Line::from(vec![
-        Span::styled(w.name.clone(), Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            w.name.clone(),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
         Span::raw("  "),
         status_span,
     ]));
@@ -748,11 +757,11 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
     lines.push(Line::from(""));
 
     // Field rows
-    push_field(&mut lines, "Tier",        &w.tier);
-    push_field(&mut lines, "Type",        &w.wallet_type.to_uppercase());
-    push_field(&mut lines, "Chain",       &w.chain_family);
-    push_field(&mut lines, "Owner",       &w.owner);
-    push_field(&mut lines, "Origin",      &w.origin);
+    push_field(&mut lines, "Tier", &w.tier);
+    push_field(&mut lines, "Type", &w.wallet_type.to_uppercase());
+    push_field(&mut lines, "Chain", &w.chain_family);
+    push_field(&mut lines, "Owner", &w.owner);
+    push_field(&mut lines, "Origin", &w.origin);
     push_field(&mut lines, "Key storage", &w.key_storage);
     if !w.tags.is_empty() {
         push_field(&mut lines, "Tags", &w.tags);
@@ -767,10 +776,15 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
                 "Signers:",
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
             )));
             for s in &detail.signers {
-                lines.push(Line::from(format!("  {} ({}, {})", s.name, s.device, s.software)));
+                lines.push(Line::from(format!(
+                    "  {} ({}, {})",
+                    s.name, s.device, s.software
+                )));
             }
         }
 
@@ -778,7 +792,9 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
                 "Identities:",
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
             )));
             for id in &detail.identities {
                 lines.push(Line::from(format!("  {}: {}", id.identity_type, id.value)));
@@ -789,10 +805,15 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
                 "Activity:",
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
             )));
             for a in &detail.activity {
-                let nonce = a.nonce.map(|n| format!("nonce {}", n)).unwrap_or_else(|| "—".to_string());
+                let nonce = a
+                    .nonce
+                    .map(|n| format!("nonce {}", n))
+                    .unwrap_or_else(|| "—".to_string());
                 lines.push(Line::from(format!("  {:<14} {}", a.chain, nonce)));
             }
         }
@@ -801,7 +822,9 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
                 format!("Journal (latest {}):", detail.journal.len()),
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
             )));
             for j in &detail.journal {
                 lines.push(Line::from(vec![
@@ -834,7 +857,10 @@ fn render_footer(f: &mut Frame, area: Rect, app: &App) {
             StatusKind::Err => "✗",
         };
         let line = Line::from(vec![
-            Span::styled(format!(" {} ", icon), Style::default().fg(color).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!(" {} ", icon),
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            ),
             Span::styled(msg.clone(), Style::default().fg(color)),
         ]);
         f.render_widget(Paragraph::new(line), area);
@@ -845,7 +871,12 @@ fn render_footer(f: &mut Frame, area: Rect, app: &App) {
         InputMode::Filter => Line::from(vec![
             Span::styled(" filter: ", Style::default().fg(Color::Yellow)),
             Span::styled(&app.filter, Style::default().fg(Color::White)),
-            Span::styled("_", Style::default().fg(Color::White).add_modifier(Modifier::SLOW_BLINK)),
+            Span::styled(
+                "_",
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::SLOW_BLINK),
+            ),
             Span::raw("  "),
             Span::styled("[enter]", key_style),
             Span::styled(" apply  ", hint_style),
@@ -908,13 +939,23 @@ fn render_input_modal(f: &mut Frame, app: &App) {
         Line::from(""),
         Line::from(vec![
             Span::styled("  Wallet: ", Style::default().fg(Color::DarkGray)),
-            Span::styled(wallet_name, Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                wallet_name,
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
         ]),
         Line::from(""),
         Line::from(vec![
             Span::raw("  > "),
             Span::styled(&app.input_buffer, Style::default().fg(Color::White)),
-            Span::styled("_", Style::default().fg(Color::White).add_modifier(Modifier::SLOW_BLINK)),
+            Span::styled(
+                "_",
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::SLOW_BLINK),
+            ),
         ]),
         Line::from(""),
         Line::from(Span::styled(
@@ -939,7 +980,9 @@ fn render_help_overlay(f: &mut Frame) {
         Line::from(""),
         Line::from(Span::styled(
             "  wlt tui — Help",
-            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
         Line::from("  Navigation"),
@@ -984,7 +1027,10 @@ fn render_help_overlay(f: &mut Frame) {
 
 fn push_field(lines: &mut Vec<Line>, label: &str, value: &str) {
     lines.push(Line::from(vec![
-        Span::styled(format!("{:<13}", format!("{}:", label)), Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            format!("{:<13}", format!("{}:", label)),
+            Style::default().fg(Color::DarkGray),
+        ),
         Span::raw(value.to_string()),
     ]));
 }

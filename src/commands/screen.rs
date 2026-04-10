@@ -52,6 +52,7 @@ pub fn run(target: &str, ens: bool, open_browser: bool, sanctions: bool) -> Resu
 
 // ── Classification ──────────────────────────────────────────────────
 
+#[allow(dead_code)]
 enum TargetKind {
     WalletName(String),
     EvmAddress(String),
@@ -64,10 +65,11 @@ fn classify(conn: &Connection, target: &str) -> TargetKind {
     // and be exactly 42 chars without colliding with this pattern, but if a
     // user really did create a wallet named "0x...42hex" we still let the
     // address path win because that's the more specific intent)
-    if target.starts_with("0x") && target.len() == 42 {
-        if target[2..].chars().all(|c| c.is_ascii_hexdigit()) {
-            return TargetKind::EvmAddress(target.to_string());
-        }
+    if target.starts_with("0x")
+        && target.len() == 42
+        && target[2..].chars().all(|c| c.is_ascii_hexdigit())
+    {
+        return TargetKind::EvmAddress(target.to_string());
     }
 
     // BEFORE classifying as a Solana address, check whether the target
@@ -127,7 +129,7 @@ fn screen_wallet(
         .ok();
 
     let Some(w) = wallet else {
-        return Err(crate::util::wallet_not_found(&conn, name));
+        return Err(crate::util::wallet_not_found(conn, name));
     };
 
     print_wallet_header(&w);
@@ -140,7 +142,7 @@ fn screen_wallet(
     if sanctions {
         print_sanctions_placeholder(&w.address);
     }
-    print_explorer_links(&w.address, family.clone());
+    print_explorer_links(&w.address, family);
     if w.wallet_type == "safe" {
         let url = format!("https://app.safe.global/eth:{}", w.address);
         println!(
@@ -158,7 +160,7 @@ fn screen_wallet(
     }
 
     if open_browser {
-        let url = primary_explorer_url(&w.address, family.clone());
+        let url = primary_explorer_url(&w.address, family);
         let _ = open::that(&url);
         println!();
         println!("  {} {}", "Opened:".dimmed(), url.dimmed());
@@ -177,7 +179,7 @@ fn screen_address(
     open_browser: bool,
     sanctions: bool,
 ) -> Result<(), String> {
-    let primary_url = primary_explorer_url(address, family.clone());
+    let primary_url = primary_explorer_url(address, family);
     println!("  {}", term::hyperlink(address, &primary_url).bold());
     println!();
 
@@ -244,10 +246,10 @@ fn screen_address(
         print_sanctions_placeholder(address);
     }
     println!();
-    print_explorer_links(address, family.clone());
+    print_explorer_links(address, family);
 
     if open_browser {
-        let url = primary_explorer_url(address, family.clone());
+        let url = primary_explorer_url(address, family);
         let _ = open::that(&url);
         println!();
         println!("  {} {}", "Opened:".dimmed(), url.dimmed());
@@ -418,9 +420,7 @@ fn print_sanctions_placeholder(address: &str) {
         }
     };
 
-    let ids = json
-        .get("identifications")
-        .and_then(|v| v.as_array());
+    let ids = json.get("identifications").and_then(|v| v.as_array());
 
     match ids {
         Some(arr) if arr.is_empty() => {
@@ -480,14 +480,20 @@ fn print_explorer_links(address: &str, family: ChainFamily) {
 
     match family {
         ChainFamily::Evm => {
-            for chain in registry::CHAINS.iter().filter(|c| c.family == ChainFamily::Evm && !c.testnet) {
+            for chain in registry::CHAINS
+                .iter()
+                .filter(|c| c.family == ChainFamily::Evm && !c.testnet)
+            {
                 print(chain.id, chain.address_url(address));
             }
             print("debank", format!("https://debank.com/profile/{}", address));
             print("revoke", format!("https://revoke.cash/address/{}", address));
         }
         ChainFamily::Solana => {
-            for chain in registry::CHAINS.iter().filter(|c| c.family == ChainFamily::Solana) {
+            for chain in registry::CHAINS
+                .iter()
+                .filter(|c| c.family == ChainFamily::Solana)
+            {
                 print(chain.id, chain.address_url(address));
             }
         }
@@ -504,4 +510,3 @@ fn primary_explorer_url(address: &str, family: ChainFamily) -> String {
         ChainFamily::Bitcoin => format!("https://mempool.space/address/{}", address),
     }
 }
-

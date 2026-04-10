@@ -122,17 +122,33 @@ pub fn run(name: &str) -> Result<(), String> {
     let addr_link = term::hyperlink(&wallet.address, &primary_explorer);
     println!("  {:<16} {}", "Address:".dimmed(), addr_link.cyan());
     println!("  {:<16} {}", "Tier:".dimmed(), format_tier(&wallet.tier));
-    println!("  {:<16} {}", "Type:".dimmed(), format_type(&wallet.wallet_type));
+    println!(
+        "  {:<16} {}",
+        "Type:".dimmed(),
+        format_type(&wallet.wallet_type)
+    );
     println!("  {:<16} {}", "Chain:".dimmed(), wallet.chain_family);
     if !wallet.chains_deployed.is_empty() {
-        println!("  {:<16} {}", "Deployed on:".dimmed(), wallet.chains_deployed.green());
+        println!(
+            "  {:<16} {}",
+            "Deployed on:".dimmed(),
+            wallet.chains_deployed.green()
+        );
     }
     if !wallet.chains_planned.is_empty() {
-        println!("  {:<16} {}", "Planned:".dimmed(), wallet.chains_planned.yellow());
+        println!(
+            "  {:<16} {}",
+            "Planned:".dimmed(),
+            wallet.chains_planned.yellow()
+        );
     }
     println!("  {:<16} {}", "Owner:".dimmed(), wallet.owner);
     println!("  {:<16} {}", "Origin:".dimmed(), wallet.origin);
-    println!("  {:<16} {}", "Key storage:".dimmed(), format_key_storage(&wallet.key_storage));
+    println!(
+        "  {:<16} {}",
+        "Key storage:".dimmed(),
+        format_key_storage(&wallet.key_storage)
+    );
     if let Some(ref threshold) = wallet.threshold {
         println!("  {:<16} {}", "Threshold:".dimmed(), threshold.bold());
     }
@@ -160,7 +176,11 @@ pub fn run(name: &str) -> Result<(), String> {
     println!();
     println!("  {}", "Explorers:".dimmed());
     let print_link = |label: &str, url: String| {
-        println!("    {} {}", format!("{}:", label).dimmed(), term::hyperlink(&url, &url).cyan());
+        println!(
+            "    {} {}",
+            format!("{}:", label).dimmed(),
+            term::hyperlink(&url, &url).cyan()
+        );
     };
     let deployed: Vec<String> = wallet
         .chains_deployed
@@ -195,11 +215,19 @@ pub fn run(name: &str) -> Result<(), String> {
     if wallet.wallet_type == "safe" {
         let url = format!("https://app.safe.global/eth:{}", wallet.address);
         println!();
-        println!("  {:<16} {}", "Safe UI:".dimmed(), term::hyperlink(&url, &url).cyan());
+        println!(
+            "  {:<16} {}",
+            "Safe UI:".dimmed(),
+            term::hyperlink(&url, &url).cyan()
+        );
     } else if wallet.wallet_type == "squads" {
         let url = format!("https://v4.squads.so/squad/{}", wallet.address);
         println!();
-        println!("  {:<16} {}", "Squads UI:".dimmed(), term::hyperlink(&url, &url).cyan());
+        println!(
+            "  {:<16} {}",
+            "Squads UI:".dimmed(),
+            term::hyperlink(&url, &url).cyan()
+        );
     }
 
     // Signers
@@ -325,6 +353,7 @@ struct WalletDetail {
     tags: String,
 }
 
+#[allow(dead_code)]
 struct SignerDetail {
     name: String,
     address: String,

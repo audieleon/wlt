@@ -16,11 +16,7 @@ use crate::model::DeviceConfig;
 use crate::store::{bitwarden as bw, local};
 
 /// Folder names to create in Bitwarden.
-const WALLET_FOLDERS: &[&str] = &[
-    "Wallets/Personal",
-    "Wallets/W3",
-    "Wallets/Contacts",
-];
+const WALLET_FOLDERS: &[&str] = &["Wallets/Personal", "Wallets/W3", "Wallets/Contacts"];
 
 pub fn run(new_machine: bool) -> Result<(), String> {
     println!("{}", "wlt init".bold());

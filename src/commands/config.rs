@@ -30,7 +30,11 @@ pub fn list(show_secrets: bool) -> Result<(), String> {
     }
 
     println!();
-    println!("{} value{}", cfg.values.len(), if cfg.values.len() == 1 { "" } else { "s" });
+    println!(
+        "{} value{}",
+        cfg.values.len(),
+        if cfg.values.len() == 1 { "" } else { "s" }
+    );
     if !show_secrets {
         let has_secrets = cfg.values.keys().any(|k| config::is_secret_key(k));
         if has_secrets {

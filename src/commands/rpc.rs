@@ -18,7 +18,10 @@ pub fn list(show_secrets: bool) -> Result<(), String> {
         println!();
         println!("Quick start:");
         println!("  {}", "wlt rpc alchemy <YOUR_KEY>".cyan());
-        println!("  {}", "wlt rpc public            (free public endpoints)".cyan());
+        println!(
+            "  {}",
+            "wlt rpc public            (free public endpoints)".cyan()
+        );
         return Ok(());
     }
 
@@ -51,7 +54,11 @@ pub fn list(show_secrets: bool) -> Result<(), String> {
     // Show any unknown chains that were in rpc.toml but not in the registry.
     // (Shouldn't happen if set() validates, but be defensive.)
     let known: std::collections::HashSet<&str> = registry::CHAINS.iter().map(|c| c.id).collect();
-    let unknown: Vec<&String> = cfg.rpc.keys().filter(|k| !known.contains(k.as_str())).collect();
+    let unknown: Vec<&String> = cfg
+        .rpc
+        .keys()
+        .filter(|k| !known.contains(k.as_str()))
+        .collect();
     if !unknown.is_empty() {
         println!();
         println!("{}", "Unknown chains in rpc.toml:".yellow());
@@ -61,7 +68,11 @@ pub fn list(show_secrets: bool) -> Result<(), String> {
     }
 
     println!();
-    println!("{} of {} chains configured.", cfg.rpc.len(), registry::CHAINS.len());
+    println!(
+        "{} of {} chains configured.",
+        cfg.rpc.len(),
+        registry::CHAINS.len()
+    );
     if !show_secrets {
         println!("{}", "Use --show-secrets to reveal API keys.".dimmed());
     }
@@ -74,7 +85,10 @@ pub fn set(chain: &str, url: &str) -> Result<(), String> {
     let chain_info = registry::validate(chain)?;
 
     if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err(format!("Invalid URL (must start with http:// or https://): {}", url));
+        return Err(format!(
+            "Invalid URL (must start with http:// or https://): {}",
+            url
+        ));
     }
 
     let mut cfg = RpcConfig::load()?;
@@ -151,7 +165,10 @@ pub fn alchemy(key: &str, include_testnets: bool) -> Result<(), String> {
             "  Add --testnets to also configure sepolia/devnet variants.".dimmed()
         );
     }
-    println!("{}", "  Run `wlt rpc test all` to verify connectivity.".dimmed());
+    println!(
+        "{}",
+        "  Run `wlt rpc test all` to verify connectivity.".dimmed()
+    );
 
     Ok(())
 }
@@ -268,9 +285,7 @@ fn test_endpoint(family: &crate::model::ChainFamily, url: &str) -> Result<String
         ChainFamily::Evm | ChainFamily::Bitcoin => {
             r#"{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}"#
         }
-        ChainFamily::Solana => {
-            r#"{"jsonrpc":"2.0","method":"getSlot","params":[],"id":1}"#
-        }
+        ChainFamily::Solana => r#"{"jsonrpc":"2.0","method":"getSlot","params":[],"id":1}"#,
     };
 
     let resp = ureq::post(url)

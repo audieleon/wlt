@@ -6,9 +6,13 @@
 use chrono::Local;
 use colored::Colorize;
 
-
 pub fn compromise(name: &str) -> Result<(), String> {
-    transition(name, "compromised", "Marked compromised", &["✗", "COMPROMISED"])
+    transition(
+        name,
+        "compromised",
+        "Marked compromised",
+        &["✗", "COMPROMISED"],
+    )
 }
 
 pub fn retire(name: &str) -> Result<(), String> {
@@ -59,7 +63,11 @@ fn transition(
     let icon = display[0];
     let label = display[1];
     let banner = if new_status == "compromised" {
-        format!("{} {}", icon, label).white().on_red().bold().to_string()
+        format!("{} {}", icon, label)
+            .white()
+            .on_red()
+            .bold()
+            .to_string()
     } else if new_status == "retired" {
         format!("{} {}", icon, label).dimmed().to_string()
     } else {

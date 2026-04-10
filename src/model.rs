@@ -236,11 +236,19 @@ mod enum_tests {
 
     #[test]
     fn status_round_trip() {
-        for s in [Status::Active, Status::Compromised, Status::Retired, Status::WindingDown] {
+        for s in [
+            Status::Active,
+            Status::Compromised,
+            Status::Retired,
+            Status::WindingDown,
+        ] {
             assert_eq!(s.to_string().parse::<Status>().unwrap(), s);
         }
         // Legacy form without hyphen
-        assert_eq!("windingdown".parse::<Status>().unwrap(), Status::WindingDown);
+        assert_eq!(
+            "windingdown".parse::<Status>().unwrap(),
+            Status::WindingDown
+        );
     }
 
     #[test]
@@ -305,6 +313,7 @@ pub struct JournalEntry {
 
 /// A known external address — exchange deposit, team member, etc.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[allow(dead_code)]
 pub struct Contact {
     pub name: String,
     pub address: String,

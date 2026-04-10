@@ -8,7 +8,6 @@
 //!
 //! Output goes to stdout. Pipe to a file: `wlt export csv > wallets.csv`
 
-
 pub fn run(format: &str, full: bool) -> Result<(), String> {
     match format {
         "csv" => export_csv(full),

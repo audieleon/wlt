@@ -49,7 +49,8 @@ impl Drop for SolKeypair {
 /// Uses 24-word mnemonic (256 bits of entropy). The Phantom-compatible
 /// derivation path is m/44'/501'/0'/0'.
 pub fn generate_with_mnemonic() -> Result<SolWalletWithSeed, String> {
-    let mnemonic = Mnemonic::generate(24).map_err(|e| format!("mnemonic generation failed: {}", e))?;
+    let mnemonic =
+        Mnemonic::generate(24).map_err(|e| format!("mnemonic generation failed: {}", e))?;
     let mnemonic_phrase = mnemonic.to_string();
     let seed = mnemonic.to_seed("");
 

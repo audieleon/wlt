@@ -4,7 +4,6 @@
 use chrono::{Local, NaiveDate};
 use colored::Colorize;
 
-
 pub fn add(
     wallet: &str,
     identity_type: &str,
@@ -87,7 +86,10 @@ pub fn remove(wallet: &str, identity_type: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to remove identity: {}", e))?;
 
     if rows == 0 {
-        return Err(format!("No {} identity on wallet '{}'.", identity_type, wallet));
+        return Err(format!(
+            "No {} identity on wallet '{}'.",
+            identity_type, wallet
+        ));
     }
 
     println!(
@@ -153,6 +155,10 @@ pub fn list() -> Result<(), String> {
         println!("    {}", address.dimmed());
     }
     println!();
-    println!("{} identit{}", rows.len(), if rows.len() == 1 { "y" } else { "ies" });
+    println!(
+        "{} identit{}",
+        rows.len(),
+        if rows.len() == 1 { "y" } else { "ies" }
+    );
     Ok(())
 }

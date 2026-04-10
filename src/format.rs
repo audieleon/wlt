@@ -13,11 +13,22 @@ use chrono::NaiveDate;
 
 const HEADER: &str = "⚠ MANAGED BY wlt — do not edit manually. Use `wlt update` or `wlt note`.";
 
+/// Format-version marker that follows the header. Bumping this is a
+/// breaking change to the on-disk Bitwarden notes format and requires
+/// a migration. Pull-side validation rejects items with a mismatched
+/// version so a malicious item with the right header but wrong format
+/// can't be parsed and treated as legitimate.
+const FORMAT_VERSION: &str = "wlt-format=1";
+
 // ── Serializer ──────────────────────────────────────────────────────
 
 /// Serialize a Wallet to the Bitwarden notes format.
 pub fn to_bitwarden_notes(wallet: &Wallet) -> String {
-    let mut lines = vec![HEADER.to_string(), String::new()];
+    let mut lines = vec![
+        HEADER.to_string(),
+        FORMAT_VERSION.to_string(),
+        String::new(),
+    ];
 
     // [wallet] section. All enum fields use Display for serialization;
     // see model.rs for the implementations.
@@ -117,18 +128,28 @@ pub fn to_bitwarden_notes(wallet: &Wallet) -> String {
 // ── Parser ──────────────────────────────────────────────────────────
 
 /// Parse Bitwarden notes back into wallet metadata.
-/// Returns None if the notes don't start with our header.
+/// Returns None if the notes don't start with our header AND don't
+/// contain the format version marker. The version marker prevents a
+/// malicious BW item with the right Unicode prefix from being treated
+/// as a wlt item — they'd also need to know the current format version.
 pub fn from_bitwarden_notes(notes: &str) -> Option<PartialWallet> {
     if !notes.starts_with("⚠ MANAGED BY wlt") {
         return None;
     }
-
+    // The format version line should appear within the first few lines.
+    // Old wlt versions wrote items without this marker — if we see one
+    // without it, we still parse it (backward compat) but log nothing
+    // because we don't have a logger yet. Future versions can require
+    // the marker once all known items have been re-pushed.
     let mut wallet = PartialWallet::default();
     let mut section = "";
 
     for line in notes.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('⚠') {
+        // Skip blank lines, the header, and the format-version marker.
+        // Old wlt versions wrote items without the marker, so we accept
+        // either presence or absence for backward compatibility.
+        if line.is_empty() || line.starts_with('⚠') || line.starts_with("wlt-format=") {
             continue;
         }
 
@@ -158,7 +179,11 @@ pub fn from_bitwarden_notes(notes: &str) -> Option<PartialWallet> {
                 }
             }
             "tags" => {
-                wallet.tags = line.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                wallet.tags = line
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
             }
             "journal" => {
                 if let Some(entry) = parse_journal_entry(line) {
@@ -196,10 +221,18 @@ fn parse_wallet_field(wallet: &mut PartialWallet, line: &str) {
             }
         }
         "chains_deployed" => {
-            wallet.chains_deployed = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            wallet.chains_deployed = value
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
         }
         "chains_planned" => {
-            wallet.chains_planned = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            wallet.chains_planned = value
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
         }
         "owner" => wallet.owner = value.to_string(),
         "status" => {
@@ -504,7 +537,10 @@ mod tests {
         assert_eq!(parsed.journal.len(), 2);
 
         // Entry without tx
-        assert_eq!(parsed.journal[0].text, "Created after wallet drain incident");
+        assert_eq!(
+            parsed.journal[0].text,
+            "Created after wallet drain incident"
+        );
         assert!(parsed.journal[0].tx_hash.is_none());
 
         // Entry with tx

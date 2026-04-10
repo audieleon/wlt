@@ -32,7 +32,10 @@ pub fn add(multisig: &str) -> Result<(), String> {
     let name = prompt::ask_required("Signer name (e.g., desktop-metamask)");
     let address = prompt::ask_required("Signer address");
     let device = prompt::ask("Device", Some("unknown"));
-    let software = prompt::ask("Software (metamask, phantom, ledger, etc.)", Some("metamask"));
+    let software = prompt::ask(
+        "Software (metamask, phantom, ledger, etc.)",
+        Some("metamask"),
+    );
     let browser_profile_input = prompt::ask("Browser profile (optional)", None);
     let browser_profile = if browser_profile_input.is_empty() {
         None
@@ -55,7 +58,12 @@ pub fn add(multisig: &str) -> Result<(), String> {
     );
 
     println!();
-    println!("{} signer {} added to {}", "✓".green(), name.cyan(), multisig.bold());
+    println!(
+        "{} signer {} added to {}",
+        "✓".green(),
+        name.cyan(),
+        multisig.bold()
+    );
     crate::util::print_sync_hint();
     Ok(())
 }
@@ -77,7 +85,12 @@ pub fn remove(multisig: &str, name: &str) -> Result<(), String> {
     bump_updated(&conn, multisig);
     journal(&conn, multisig, &format!("Removed signer {}", name));
 
-    println!("{} signer {} removed from {}", "✓".green(), name.dimmed(), multisig.bold());
+    println!(
+        "{} signer {} removed from {}",
+        "✓".green(),
+        name.dimmed(),
+        multisig.bold()
+    );
     Ok(())
 }
 
@@ -196,7 +209,12 @@ pub fn show(multisig: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    println!("  {} {} signer{}", "Signers:".dimmed(), signers.len(), if signers.len() == 1 { "" } else { "s" });
+    println!(
+        "  {} {} signer{}",
+        "Signers:".dimmed(),
+        signers.len(),
+        if signers.len() == 1 { "" } else { "s" }
+    );
     for (sname, saddr, device, software, profile) in &signers {
         let location = if let Some(p) = profile {
             format!("{} / {} / {}", device, software, p)

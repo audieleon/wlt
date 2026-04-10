@@ -56,27 +56,39 @@ pub fn reverse_lookup(rpc_url: &str, address: &str) -> Result<Option<ReverseLook
 
     // Step 4: forward-verify by namehashing the returned name and
     // calling addr(bytes32) on its resolver
-    let verified = match forward_verify(rpc_url, &name, address) {
-        Ok(v) => v,
-        Err(_) => false,
-    };
+    let verified = forward_verify(rpc_url, &name, address).unwrap_or_default();
 
     Ok(Some(ReverseLookup { name, verified }))
 }
 
 // ── ENS namehash ────────────────────────────────────────────────────
 
-/// EIP-137 namehash. Recursively hashes labels right-to-left:
-///   namehash("") = 0x0...0
-///   namehash(name) = keccak256(namehash(parent) || keccak256(label))
+/// EIP-137 namehash. Recursively hashes domain labels right-to-left to
+/// produce a 32-byte node identifier.
+///
+///   namehash("")              = 0x0000...0000  (root)
+///   namehash("eth")           = keccak(0x00..00 || keccak("eth"))
+///   namehash("foo.eth")       = keccak(namehash("eth") || keccak("foo"))
+///   namehash("bar.foo.eth")   = keccak(namehash("foo.eth") || keccak("bar"))
+///
+/// Why right-to-left? DNS naming is hierarchical with the root on the
+/// right. ENS mirrors this so that a parent domain's namehash is a
+/// prefix of the construction for any child — `namehash("eth")` is
+/// computed exactly the same way regardless of which subdomain you're
+/// resolving, which lets resolvers cache parent nodes efficiently.
+///
+/// Tested against the canonical EIP-137 vectors for "eth" and "foo.eth"
+/// in the unit tests below.
 pub fn namehash(name: &str) -> [u8; 32] {
     let mut node = [0u8; 32];
     if name.is_empty() {
         return node;
     }
-    // Iterate labels in reverse order (right-to-left)
+    // Iterate labels right-to-left so we build up from the root.
+    // `rsplit('.')` yields "eth" then "foo" for "foo.eth".
     for label in name.rsplit('.') {
         let label_hash = keccak256(label.as_bytes());
+        // node = keccak256(parent_node || keccak256(label))
         let mut combined = [0u8; 64];
         combined[..32].copy_from_slice(&node);
         combined[32..].copy_from_slice(&label_hash);
@@ -198,13 +210,16 @@ fn decode_string(hex_result: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     let len_hex = &stripped[64..128];
-    let len = usize::from_str_radix(len_hex, 16)
-        .map_err(|e| format!("bad string length: {}", e))?;
+    let len =
+        usize::from_str_radix(len_hex, 16).map_err(|e| format!("bad string length: {}", e))?;
     if len == 0 {
         return Ok(String::new());
     }
     if len > MAX_STRING_LEN {
-        return Err(format!("string length {} exceeds max {}", len, MAX_STRING_LEN));
+        return Err(format!(
+            "string length {} exceeds max {}",
+            len, MAX_STRING_LEN
+        ));
     }
     // Use checked arithmetic so a malicious resolver can't trigger an overflow
     // panic by returning a giant length.
@@ -219,9 +234,14 @@ fn decode_string(hex_result: &str) -> Result<String, String> {
         ));
     }
     let bytes_hex = &stripped[128..end];
-    let bytes =
-        hex::decode(bytes_hex).map_err(|e| format!("bad string hex: {}", e))?;
+    let bytes = hex::decode(bytes_hex).map_err(|e| format!("bad string hex: {}", e))?;
     String::from_utf8(bytes).map_err(|e| format!("bad string utf8: {}", e))
+}
+
+#[allow(dead_code)]
+fn _suppress_unused() {
+    let _ = call_addr;
+    let _ = rpc_client::eth_block_number;
 }
 
 #[cfg(test)]
@@ -256,8 +276,7 @@ mod tests {
 
     #[test]
     fn decode_address_extracts_last_20_bytes() {
-        let result =
-            "0x000000000000000000000000d8da6bf26964af9d7eed9e03e53415d37aa96045";
+        let result = "0x000000000000000000000000d8da6bf26964af9d7eed9e03e53415d37aa96045";
         let addr = decode_address(result).unwrap();
         assert_eq!(addr, "0xd8da6bf26964af9d7eed9e03e53415d37aa96045");
     }
@@ -281,10 +300,4 @@ mod tests {
         let s = decode_string(&encoded).unwrap();
         assert_eq!(s, "vitalik.eth");
     }
-}
-
-#[allow(dead_code)]
-fn _suppress_unused() {
-    let _ = call_addr;
-    let _ = rpc_client::eth_block_number;
 }

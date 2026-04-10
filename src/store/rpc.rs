@@ -38,11 +38,11 @@ impl RpcConfig {
         }
         let content = std::fs::read_to_string(&path)
             .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
-        toml::from_str(&content)
-            .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))
+        toml::from_str(&content).map_err(|e| format!("Failed to parse {}: {}", path.display(), e))
     }
 
     /// Write rpc.toml to disk, creating parent dirs as needed.
+    /// File is chmod'd to 0600 because it contains API keys.
     pub fn save(&self) -> Result<(), String> {
         let path = config_path();
         if let Some(parent) = path.parent() {
@@ -53,6 +53,7 @@ impl RpcConfig {
             .map_err(|e| format!("Failed to serialize rpc config: {}", e))?;
         std::fs::write(&path, content)
             .map_err(|e| format!("Failed to write {}: {}", path.display(), e))?;
+        crate::util::restrict_file_permissions(&path);
         Ok(())
     }
 
@@ -98,7 +99,10 @@ pub fn mask_url(url: &str) -> String {
     // alphanumeric (typical Alchemy/Infura key shape) with "...{last 4}".
     url.split('/')
         .map(|seg| {
-            if seg.len() >= 16 && seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            if seg.len() >= 16
+                && seg
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
             {
                 let last4 = &seg[seg.len().saturating_sub(4)..];
                 format!("…{}", last4)
@@ -147,7 +151,7 @@ mod tests {
             Some("https://example.com")
         );
         assert!(cfg.unset("eth"));
-        assert!(cfg.rpc.get("eth").is_none());
+        assert!(!cfg.rpc.contains_key("eth"));
         assert!(!cfg.unset("eth")); // already gone
     }
 

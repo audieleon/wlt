@@ -9,7 +9,6 @@ use std::io::{self, Write};
 
 use colored::Colorize;
 
-
 pub fn run(name: &str, force: bool) -> Result<(), String> {
     let conn = crate::util::db()?;
 
@@ -47,17 +46,15 @@ pub fn run(name: &str, force: bool) -> Result<(), String> {
         println!("  {} {}", "address:".dimmed(), addr);
         println!("  {} {}", "tier:".dimmed(), tier);
         println!("  {} {}", "status:".dimmed(), status);
-        println!("  {} {}", "journal:".dimmed(), format!("{} entries", journal_count));
+        println!("  {} {} entries", "journal:".dimmed(), journal_count);
         println!();
         println!(
             "{}",
-            "This removes the local record only. Bitwarden item is not touched."
-                .yellow()
+            "This removes the local record only. Bitwarden item is not touched.".yellow()
         );
         println!(
             "{}",
-            "If the wallet is in Bitwarden, `wlt sync --pull` will restore it."
-                .dimmed()
+            "If the wallet is in Bitwarden, `wlt sync --pull` will restore it.".dimmed()
         );
         println!();
         print!("Type the wallet name to confirm: ");
