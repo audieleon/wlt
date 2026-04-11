@@ -44,21 +44,61 @@ fn transition(
         return Err(format!("Wallet '{}' is already {}.", name, new_status));
     }
 
+    // Safety: activating a previously compromised wallet is dangerous —
+    // it's a one-way flag that shouldn't be fat-fingered off. Require
+    // an explicit confirmation.
+    if current == "compromised" && new_status == "active" {
+        use std::io::{self, Write};
+        println!();
+        println!(
+            "{}",
+            format!(
+                "⚠ {} is marked COMPROMISED. Activating will remove that flag.",
+                name
+            )
+            .red()
+            .bold()
+        );
+        println!(
+            "{}",
+            "  Only do this if you marked it compromised by mistake.".dimmed()
+        );
+        print!("Type the wallet name to confirm activation: ");
+        io::stdout().flush().ok();
+        let mut input = String::new();
+        io::stdin()
+            .read_line(&mut input)
+            .map_err(|e| format!("Failed to read input: {}", e))?;
+        if input.trim() != name {
+            return Err("Activation cancelled.".to_string());
+        }
+    }
+
     let today = Local::now().date_naive().to_string();
     let now = Local::now().to_rfc3339();
 
-    conn.execute(
+    // P6: wrap status change and its audit journal entry in one
+    // transaction so a crash between them can't leave a wallet whose
+    // status flipped with no record of why.
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to begin status transaction: {}", e))?;
+
+    tx.execute(
         "UPDATE wallets SET status = ?1, updated_at = ?2 WHERE name = ?3",
         rusqlite::params![new_status, now, name],
     )
     .map_err(|e| format!("Failed to update status: {}", e))?;
 
-    conn.execute(
+    tx.execute(
         "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
          VALUES (?1, ?2, ?3, NULL, NULL)",
         rusqlite::params![name, today, journal_text],
     )
     .map_err(|e| format!("Failed to add journal entry: {}", e))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit status change: {}", e))?;
 
     let icon = display[0];
     let label = display[1];

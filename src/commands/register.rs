@@ -114,6 +114,13 @@ pub fn run(
     // Key storage:
     //   - Multisigs: none (no single key)
     //   - EOAs: ask once where the key lives
+    //
+    // Note: "Bitwarden" is intentionally NOT offered here. `wlt register`
+    // is for tracking an existing address without access to the key —
+    // if you have a key and want it in Bitwarden, use `wlt key import`
+    // instead, which pushes the key synchronously. Offering "Bitwarden"
+    // here was the cause of a data-loss bug: the flag got set but no
+    // key ever reached Bitwarden because register never collects one.
     let key_storage = match wallet_type {
         WalletType::Safe | WalletType::Squads => KeyStorage::None,
         _ => {
@@ -123,14 +130,12 @@ pub fn run(
                     "wallet software (MetaMask, Phantom, etc.)",
                     "hardware device (Ledger, etc.)",
                     "seed phrase only (metal/paper backup)",
-                    "Bitwarden (burner)",
                 ],
                 Some(0),
             );
             match choice.as_str() {
                 "hardware device (Ledger, etc.)" => KeyStorage::Device,
                 "seed phrase only (metal/paper backup)" => KeyStorage::SeedOnly,
-                "Bitwarden (burner)" => KeyStorage::Bitwarden,
                 _ => KeyStorage::Software,
             }
         }
@@ -169,8 +174,14 @@ pub fn run(
         accept_risk: None,
     };
 
-    // Insert
-    conn.execute(
+    // P6: wrap insert + journal in a single transaction so a failure
+    // mid-flight doesn't leave a wallet row with no creation journal
+    // entry (or vice versa).
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to begin register transaction: {}", e))?;
+
+    tx.execute(
         "INSERT INTO wallets (
             name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
             address, owner, status, origin, key_storage, threshold,
@@ -185,11 +196,11 @@ pub fn run(
             wallet.wallet_type.to_string(),
             wallet.chain_family.to_string(),
             wallet.chains_deployed.join(","),
-            "",
+            wallet.chains_planned.join(","),
             wallet.address,
             wallet.owner,
-            "active",
-            "imported",
+            wallet.status.to_string(),
+            wallet.origin.to_string(),
             wallet.key_storage.to_string(),
             wallet.threshold,
             wallet.created.to_string(),
@@ -197,19 +208,22 @@ pub fn run(
             wallet.seed_ref,
             wallet.env_var,
             wallet.accept_risk,
-            "",
+            wallet.tags.join(","),
             now,
         ],
     )
     .map_err(|e| format!("Failed to insert wallet: {}", e))?;
 
     // Initial journal entry
-    conn.execute(
+    tx.execute(
         "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
          VALUES (?1, ?2, ?3, NULL, NULL)",
         rusqlite::params![wallet.name, today.to_string(), wallet.journal[0].text],
     )
     .map_err(|e| format!("Failed to insert journal entry: {}", e))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit register: {}", e))?;
 
     println!();
     println!("{} {} registered", "✓".green().bold(), name.bold());

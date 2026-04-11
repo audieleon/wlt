@@ -225,6 +225,13 @@ enum Commands {
         /// Skip the confirmation prompt
         #[arg(long, short)]
         yes: bool,
+        /// Keep the Bitwarden item intact (local-only removal).
+        /// By default `wlt rm` deletes both the local row AND the
+        /// Bitwarden item so the next `wlt sync --pull` doesn't
+        /// resurrect the wallet. Use this flag only if you want the
+        /// local cache pruned without touching Bitwarden.
+        #[arg(long)]
+        keep_remote: bool,
     },
 
     // ── Keys ────────────────────────────────────────────────────
@@ -645,8 +652,12 @@ fn main() {
                     std::process::exit(1);
                 }
             }
-            Commands::Rm { name, yes } => {
-                if let Err(e) = commands::rm::run(&name, yes) {
+            Commands::Rm {
+                name,
+                yes,
+                keep_remote,
+            } => {
+                if let Err(e) = commands::rm::run(&name, yes, keep_remote) {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }

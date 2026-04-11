@@ -139,15 +139,25 @@ pub fn run(new_machine: bool) -> Result<(), String> {
         );
     }
 
-    // Step 6: If new machine, pull data
+    // Step 6: If new machine, pull existing wallet data from Bitwarden.
+    // We pass force=true because a --new-machine init has no existing
+    // local state worth protecting — the whole point is to rebuild
+    // from BW. Without force, any pre-existing local rows (e.g. from
+    // a previous partial init) would block the pull with "unpushed
+    // changes would be lost."
     if new_machine {
         println!();
         println!("Pulling existing wallet data from Bitwarden...");
-        // TODO: implement sync --pull
-        println!(
-            "{}",
-            "Sync pull not yet implemented. Run `wlt sync --pull` when available.".yellow()
-        );
+        println!();
+        crate::commands::sync::run(
+            /* pull  */ true,
+            /* push  */ false,
+            /* delete*/ false,
+            /* dry   */ false,
+            /* unlock*/ false,
+            /* backup*/ false,
+            /* force */ true,
+        )?;
     }
 
     println!();

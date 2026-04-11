@@ -11,14 +11,27 @@ pub fn run(
     name: &str,
     tier: Option<String>,
     owner: Option<String>,
-    _device: Option<String>,
-    _software: Option<String>,
+    device: Option<String>,
+    software: Option<String>,
     seed_ref: Option<String>,
     env_var: Option<String>,
     accept_risk: Option<String>,
     chains: Option<Vec<String>>,
     yes: bool,
 ) -> Result<(), String> {
+    // --device and --software live on signer rows, not on the wallet.
+    // Historically these args were accepted and silently dropped. Now
+    // we reject them loudly so the user knows to use the right command.
+    if device.is_some() || software.is_some() {
+        return Err(
+            "--device and --software are per-signer fields, not per-wallet. \
+             Use `wlt signer update <multisig> <signer-name> --device/--software` \
+             for multisig signers, or edit the wallet's primary signer via \
+             that command."
+                .to_string(),
+        );
+    }
+
     let conn = crate::util::db()?;
 
     // Verify wallet exists
@@ -119,8 +132,15 @@ pub fn run(
         where_idx
     );
 
+    // P6: wrap the metadata UPDATE and the journal INSERT in a single
+    // transaction so a partial failure can't leave a wallet whose
+    // fields changed without a corresponding audit-trail entry.
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to begin update transaction: {}", e))?;
+
     let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-    conn.execute(&query, param_refs.as_slice())
+    tx.execute(&query, param_refs.as_slice())
         .map_err(|e| format!("Failed to update wallet: {}", e))?;
 
     // Add a journal entry capturing the change
@@ -130,12 +150,15 @@ pub fn run(
         .collect::<Vec<_>>()
         .join(", ");
     let today = Local::now().date_naive().to_string();
-    conn.execute(
+    tx.execute(
         "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
          VALUES (?1, ?2, ?3, NULL, NULL)",
         rusqlite::params![name, today, format!("Updated: {}", summary)],
     )
     .map_err(|e| format!("Failed to add journal entry: {}", e))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit update: {}", e))?;
 
     println!("{} {} updated", "✓".green(), name.bold());
     for (k, v) in &changes {

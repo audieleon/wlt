@@ -134,24 +134,84 @@ pub fn run(name: &str) -> Result<(), String> {
         (storage, seed_ref)
     };
 
-    // Wipe secrets
+    // P1 reorder (carried forward to replace): if the new wallet's key
+    // needs to live in Bitwarden, push it FIRST. Build a transient
+    // Wallet struct just to feed push_wallet_with_key. If the push
+    // fails, we return immediately with the key still in memory so
+    // zeroize can clean up — no local state mutated yet.
+    let today = Local::now().date_naive();
+    let now = Local::now().to_rfc3339();
+    let today_str = today.to_string();
+
+    let bw_ids: Option<(String, String)> = if key_storage == KeyStorage::Bitwarden {
+        use crate::model::{ChainFamily, Origin, Status, WalletType};
+        let transient = crate::model::Wallet {
+            name: new_name.clone(),
+            tier: tier_enum,
+            wallet_type: WalletType::Eoa,
+            chain_family: ChainFamily::Evm,
+            chains_deployed: Vec::new(),
+            chains_planned: Vec::new(),
+            address: address.clone(),
+            owner: owner.clone(),
+            status: Status::Active,
+            origin: Origin::Created,
+            key_storage,
+            threshold: None,
+            signers: Vec::new(),
+            identities: Vec::new(),
+            tags: Vec::new(),
+            journal: Vec::new(),
+            created: today,
+            last_audit: Some(today),
+            seed_ref: new_seed_ref.clone(),
+            env_var: env_var.clone(),
+            accept_risk: None,
+        };
+        match crate::commands::sync::push_wallet_with_key(&transient, private_key.clone()) {
+            Ok(ids) => Some(ids),
+            Err(e) => {
+                private_key.zeroize();
+                if let Some(ref mut m) = mnemonic {
+                    m.zeroize();
+                }
+                return Err(format!("Failed to push replacement key to Bitwarden: {}", e));
+            }
+        }
+    } else {
+        None
+    };
+
+    // Wipe secrets — BW now has the key (if requested) and we won't
+    // touch the raw bytes again.
     private_key.zeroize();
     if let Some(ref mut m) = mnemonic {
         m.zeroize();
     }
 
-    // Insert new wallet
-    let today = Local::now().date_naive().to_string();
-    let now = Local::now().to_rfc3339();
+    // P6: wrap all local writes in a single transaction so a partial
+    // failure leaves the old wallet intact and the new one un-inserted,
+    // rather than a half-replaced state (e.g. new wallet exists but
+    // old wasn't retired, or new journal entry exists for a wallet
+    // that's missing the corresponding row).
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to begin replace transaction: {}", e))?;
 
-    conn.execute(
+    let (bw_item_id_param, bw_folder_id_param, last_pushed_param) = match &bw_ids {
+        Some((id, folder)) => (Some(id.as_str()), Some(folder.as_str()), Some(now.as_str())),
+        None => (None, None, None),
+    };
+
+    if let Err(e) = tx.execute(
         "INSERT INTO wallets (
             name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
             address, owner, status, origin, key_storage, threshold,
-            created, last_audit, seed_ref, env_var, accept_risk, tags, updated_at
+            created, last_audit, seed_ref, env_var, accept_risk, tags, updated_at,
+            bw_item_id, bw_folder_id, last_pushed_at
         ) VALUES (
             ?1, ?2, 'eoa', 'evm', '', '', ?3, ?4, 'active', 'created', ?5, NULL,
-            ?6, ?6, ?7, ?8, NULL, ?9, ?10
+            ?6, ?6, ?7, ?8, NULL, ?9, ?10, ?11, ?12, ?13
         )",
         rusqlite::params![
             new_name,
@@ -159,54 +219,68 @@ pub fn run(name: &str) -> Result<(), String> {
             address,
             owner,
             key_storage.to_string(),
-            today,
+            today_str,
             new_seed_ref,
             env_var,
             tags, // carry tags forward to the replacement
             now,
+            bw_item_id_param,
+            bw_folder_id_param,
+            last_pushed_param,
         ],
-    )
-    .map_err(|e| format!("Failed to insert replacement: {}", e))?;
+    ) {
+        if let Some((id, _)) = &bw_ids {
+            eprintln!(
+                "warning: BW item written but local INSERT failed: {}\n\
+                 BW item id: {} — run `wlt sync --pull --force` to reconcile.",
+                e, id
+            );
+        }
+        return Err(format!("Failed to insert replacement: {}", e));
+    }
 
     // Copy identities from old wallet to the new one — these are
     // typically tied to the on-chain address, but if the user is
     // rotating keys for a wallet that has an ENS name pointed at it,
     // they'll usually want to update the ENS reverse record manually
     // anyway. We carry the metadata forward so the records aren't lost.
-    conn.execute(
+    tx.execute(
         "INSERT OR IGNORE INTO identities (wallet_name, identity_type, value, expires)
          SELECT ?1, identity_type, value, expires FROM identities WHERE wallet_name = ?2",
         rusqlite::params![new_name, old_name],
     )
-    .ok();
+    .map_err(|e| format!("Failed to copy identities: {}", e))?;
 
-    conn.execute(
+    tx.execute(
         "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
          VALUES (?1, ?2, ?3, NULL, NULL)",
         rusqlite::params![
             new_name,
-            today,
+            today_str,
             format!("Created as replacement for {}", old_name)
         ],
     )
-    .ok();
+    .map_err(|e| format!("Failed to journal replacement: {}", e))?;
 
     // Retire the old wallet and journal it
-    conn.execute(
+    tx.execute(
         "UPDATE wallets SET status = 'retired', updated_at = ?1 WHERE name = ?2",
         rusqlite::params![now, old_name],
     )
-    .ok();
-    conn.execute(
+    .map_err(|e| format!("Failed to retire old wallet: {}", e))?;
+    tx.execute(
         "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
          VALUES (?1, ?2, ?3, NULL, NULL)",
         rusqlite::params![
             old_name,
-            today,
+            today_str,
             format!("Retired and replaced by {}", new_name)
         ],
     )
-    .ok();
+    .map_err(|e| format!("Failed to journal retirement: {}", e))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit replace: {}", e))?;
 
     println!();
     println!(

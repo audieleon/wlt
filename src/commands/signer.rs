@@ -42,20 +42,52 @@ pub fn add(multisig: &str) -> Result<(), String> {
     } else {
         Some(browser_profile_input)
     };
+    // Derivation path matters for hardware-wallet signers — you need
+    // to know which account index the Ledger is using to actually
+    // open the Safe from that device. Optional for software signers
+    // where the derivation path is managed by the wallet app itself.
+    let derivation_path_input =
+        prompt::ask("Derivation path (optional, e.g. m/44'/60'/2'/0/0)", None);
+    let derivation_path = if derivation_path_input.is_empty() {
+        None
+    } else {
+        Some(derivation_path_input)
+    };
 
-    conn.execute(
+    // P6: single transaction for INSERT + bump + journal so a partial
+    // failure can't leave a signer row without its audit trail.
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to begin signer-add transaction: {}", e))?;
+
+    tx.execute(
         "INSERT INTO signers (wallet_name, name, address, device, software, browser_profile, derivation_path)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
-        rusqlite::params![multisig, name, address, device, software, browser_profile],
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![multisig, name, address, device, software, browser_profile, derivation_path],
     )
     .map_err(|e| format!("Failed to add signer: {}", e))?;
 
-    bump_updated(&conn, multisig);
-    journal(
-        &conn,
-        multisig,
-        &format!("Added signer {} ({})", name, address),
-    );
+    let now = Local::now().to_rfc3339();
+    tx.execute(
+        "UPDATE wallets SET updated_at = ?1 WHERE name = ?2",
+        rusqlite::params![now, multisig],
+    )
+    .map_err(|e| format!("Failed to bump updated_at: {}", e))?;
+
+    let today = Local::now().date_naive().to_string();
+    tx.execute(
+        "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
+         VALUES (?1, ?2, ?3, NULL, NULL)",
+        rusqlite::params![
+            multisig,
+            today,
+            format!("Added signer {} ({})", name, address)
+        ],
+    )
+    .map_err(|e| format!("Failed to journal signer add: {}", e))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit signer add: {}", e))?;
 
     println!();
     println!(
@@ -71,7 +103,16 @@ pub fn add(multisig: &str) -> Result<(), String> {
 pub fn remove(multisig: &str, name: &str) -> Result<(), String> {
     let conn = crate::util::db()?;
 
-    let rows = conn
+    // P6: wrap the DELETE + bump + journal in a single transaction so
+    // a partial failure doesn't leave a half-removed signer state.
+    // Also: if the signer doesn't exist we want to bail BEFORE touching
+    // anything else, which we do by running the DELETE first and
+    // checking the row count.
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to begin signer-remove transaction: {}", e))?;
+
+    let rows = tx
         .execute(
             "DELETE FROM signers WHERE wallet_name = ?1 AND name = ?2",
             [multisig, name],
@@ -79,11 +120,27 @@ pub fn remove(multisig: &str, name: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to remove signer: {}", e))?;
 
     if rows == 0 {
+        // Nothing to remove. Drop the transaction without committing.
         return Err(format!("No signer '{}' on multisig '{}'.", name, multisig));
     }
 
-    bump_updated(&conn, multisig);
-    journal(&conn, multisig, &format!("Removed signer {}", name));
+    let now = Local::now().to_rfc3339();
+    tx.execute(
+        "UPDATE wallets SET updated_at = ?1 WHERE name = ?2",
+        rusqlite::params![now, multisig],
+    )
+    .map_err(|e| format!("Failed to bump updated_at: {}", e))?;
+
+    let today = Local::now().date_naive().to_string();
+    tx.execute(
+        "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
+         VALUES (?1, ?2, ?3, NULL, NULL)",
+        rusqlite::params![multisig, today, format!("Removed signer {}", name)],
+    )
+    .map_err(|e| format!("Failed to journal signer removal: {}", e))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit signer remove: {}", e))?;
 
     println!(
         "{} signer {} removed from {}",
@@ -130,8 +187,14 @@ pub fn update(
         name_idx
     );
 
+    // P6: wrap signer UPDATE and parent wallet bump in one transaction
+    // so dirty-tracking can't miss the change if one half fails.
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to begin signer-update transaction: {}", e))?;
+
     let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-    let rows = conn
+    let rows = tx
         .execute(&query, param_refs.as_slice())
         .map_err(|e| format!("Failed to update signer: {}", e))?;
 
@@ -139,7 +202,16 @@ pub fn update(
         return Err(format!("No signer '{}' on multisig '{}'.", name, multisig));
     }
 
-    bump_updated(&conn, multisig);
+    let now = Local::now().to_rfc3339();
+    tx.execute(
+        "UPDATE wallets SET updated_at = ?1 WHERE name = ?2",
+        rusqlite::params![now, multisig],
+    )
+    .map_err(|e| format!("Failed to bump updated_at: {}", e))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit signer update: {}", e))?;
+
     println!(
         "{} signer {} on {} updated",
         "✓".green(),
@@ -229,23 +301,3 @@ pub fn show(multisig: &str) -> Result<(), String> {
     Ok(())
 }
 
-// ── Helpers ────────────────────────────────────────────────────────
-
-fn bump_updated(conn: &rusqlite::Connection, wallet: &str) {
-    let now = Local::now().to_rfc3339();
-    conn.execute(
-        "UPDATE wallets SET updated_at = ?1 WHERE name = ?2",
-        rusqlite::params![now, wallet],
-    )
-    .ok();
-}
-
-fn journal(conn: &rusqlite::Connection, wallet: &str, text: &str) {
-    let today = Local::now().date_naive().to_string();
-    conn.execute(
-        "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
-         VALUES (?1, ?2, ?3, NULL, NULL)",
-        rusqlite::params![wallet, today, text],
-    )
-    .ok();
-}

@@ -34,8 +34,15 @@ pub fn add(
         None
     };
 
-    // Upsert: replace existing identity of the same type
-    conn.execute(
+    // P6: wrap identity upsert, dirty bump, and journal in one
+    // transaction so partial failures can't leave the dirty counter
+    // wrong or the audit trail missing. P7: bubble bump/journal errors
+    // instead of silently .ok()-ing them.
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to begin identity-add transaction: {}", e))?;
+
+    tx.execute(
         "INSERT INTO identities (wallet_name, identity_type, value, expires)
          VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(wallet_name, identity_type) DO UPDATE SET
@@ -47,13 +54,14 @@ pub fn add(
 
     // Bump wallet updated_at and add a journal entry
     let now = Local::now().to_rfc3339();
-    conn.execute(
+    tx.execute(
         "UPDATE wallets SET updated_at = ?1 WHERE name = ?2",
         rusqlite::params![now, wallet],
     )
-    .ok();
+    .map_err(|e| format!("Failed to bump updated_at: {}", e))?;
+
     let today = Local::now().date_naive().to_string();
-    conn.execute(
+    tx.execute(
         "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
          VALUES (?1, ?2, ?3, NULL, NULL)",
         rusqlite::params![
@@ -62,7 +70,10 @@ pub fn add(
             format!("Identity {} = {} added", identity_type, value)
         ],
     )
-    .ok();
+    .map_err(|e| format!("Failed to journal identity add: {}", e))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit identity add: {}", e))?;
 
     println!(
         "{} {} → {} = {}",
@@ -78,7 +89,16 @@ pub fn add(
 pub fn remove(wallet: &str, identity_type: &str) -> Result<(), String> {
     let conn = crate::util::db()?;
 
-    let rows = conn
+    // P6 + P8: wrap DELETE + dirty bump + journal in one transaction
+    // so the wallet is correctly marked dirty on identity removal and
+    // there's an audit trail. Previously the bump was missing entirely,
+    // so removing an identity didn't show up in the dashboard's
+    // unpushed-changes counter.
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to begin identity-remove transaction: {}", e))?;
+
+    let rows = tx
         .execute(
             "DELETE FROM identities WHERE wallet_name = ?1 AND identity_type = ?2",
             [wallet, identity_type],
@@ -91,6 +111,28 @@ pub fn remove(wallet: &str, identity_type: &str) -> Result<(), String> {
             identity_type, wallet
         ));
     }
+
+    let now = Local::now().to_rfc3339();
+    tx.execute(
+        "UPDATE wallets SET updated_at = ?1 WHERE name = ?2",
+        rusqlite::params![now, wallet],
+    )
+    .map_err(|e| format!("Failed to bump updated_at: {}", e))?;
+
+    let today = Local::now().date_naive().to_string();
+    tx.execute(
+        "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
+         VALUES (?1, ?2, ?3, NULL, NULL)",
+        rusqlite::params![
+            wallet,
+            today,
+            format!("Identity {} removed", identity_type)
+        ],
+    )
+    .map_err(|e| format!("Failed to journal identity removal: {}", e))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit identity remove: {}", e))?;
 
     println!(
         "{} {} {} removed",
