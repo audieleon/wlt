@@ -51,7 +51,7 @@ fs2 = "0.4"
 hostname = "0.4"
 open = "5"
 toml = "0.8"
-ureq = { version = "2", features = ["json"] }
+ureq = { version = "3", features = ["json"] }
 uuid = { version = "1", features = ["v4"] }
 
 # TUI
