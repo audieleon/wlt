@@ -56,6 +56,21 @@ use crate::chain::rpc_client;
 /// Default Safe contract version when none is specified.
 pub const DEFAULT_SAFE_VERSION: &str = "1.4.1";
 
+/// Returns true if wlt's chain/safe.rs has hardcoded constants for
+/// the given Safe version, i.e. address prediction and verification
+/// will work end-to-end.
+///
+/// Versions for which this returns false (e.g. "1.3.0") can still be
+/// REGISTERED in wlt and used for all wallet management operations
+/// (show, signer add, note, sync, etc.) — only `wlt safe predict`
+/// and `wlt safe verify` are gated on a supported version. Verify
+/// gracefully skips unsupported versions instead of erroring.
+///
+/// To add a new supported version, see tests/safe-validator/README.md.
+pub fn is_supported_version(version: &str) -> bool {
+    version == "1.4.1"
+}
+
 /// SafeProxyFactory address (same on every chain via deterministic deploy).
 /// Verified against the Safe SDK on 2026-04-11.
 const SAFE_PROXY_FACTORY_141: &str = "0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67";
@@ -490,6 +505,21 @@ mod tests {
         assert!(factory_for_version("1.3.0").is_err());
         assert!(singleton_for_chain("0.9", "base").is_err());
         assert!(fallback_handler_for_version("2.0").is_err());
+    }
+
+    #[test]
+    fn is_supported_version_recognizes_141_only() {
+        // This test guards the support boundary explicitly so anyone
+        // adding a new Safe version remembers to update the dispatch.
+        // If you add 1.5.0 here, also update factory_for_version,
+        // singleton_for_chain, fallback_handler_for_version, and add
+        // a regression vector via tests/safe-validator/predict.mjs.
+        assert!(is_supported_version("1.4.1"));
+        assert!(!is_supported_version("1.3.0")); // legacy, per-chain dispatch needed
+        assert!(!is_supported_version("1.4.0")); // never shipped publicly
+        assert!(!is_supported_version("1.5.0")); // hypothetical future
+        assert!(!is_supported_version(""));
+        assert!(!is_supported_version("garbage"));
     }
 
     #[test]

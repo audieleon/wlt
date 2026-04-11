@@ -16,7 +16,9 @@
 
 use colored::Colorize;
 
-use crate::chain::safe::{predict_safe_address, SafeRecipe, DEFAULT_SAFE_VERSION};
+use crate::chain::safe::{
+    is_supported_version, predict_safe_address, SafeRecipe, DEFAULT_SAFE_VERSION,
+};
 use crate::store::rpc;
 
 /// Predict the Safe address for the given recipe.
@@ -177,6 +179,48 @@ pub fn verify(name: &str) -> Result<(), String> {
             name, name
         )
     })?;
+
+    // Graceful skip for Safe versions wlt doesn't have hardcoded
+    // constants for. v1.3.0 in particular has per-chain addresses
+    // (it predates the Singleton Factory pattern) and would require
+    // a per-chain dispatch refactor in chain/safe.rs to support.
+    //
+    // Returning Ok here means audits and scripted sweeps over many
+    // wallets aren't broken by one legacy Safe — the operator just
+    // sees a clear "skipped" line in the output and moves on. The
+    // wallet itself is still tracked, displayed, synced, etc. like
+    // any other.
+    if !is_supported_version(&version) {
+        println!("{}", "Safe verification".bold());
+        println!();
+        println!("  {} {}", "wallet:".dimmed(), name.cyan());
+        println!("  {} {}", "version:".dimmed(), version);
+        println!();
+        println!(
+            "{} {} {}",
+            "○ skipped:".yellow().bold(),
+            "address verification not supported for Safe version".dimmed(),
+            version.yellow()
+        );
+        println!(
+            "{}",
+            "  This wallet is still tracked normally — every wlt command".dimmed()
+        );
+        println!(
+            "{}",
+            "  except `safe predict`/`safe verify` works on it. To enable".dimmed()
+        );
+        println!(
+            "{}",
+            "  verification, add the version's constants to chain/safe.rs.".dimmed()
+        );
+        println!(
+            "{}",
+            "  See tests/safe-validator/README.md for the procedure.".dimmed()
+        );
+        return Ok(());
+    }
+
     let salt_nonce_hex = salt_nonce.ok_or_else(|| {
         format!(
             "'{}' has no salt_nonce recorded. Cannot verify without the original recipe.",
