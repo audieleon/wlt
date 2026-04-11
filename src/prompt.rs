@@ -161,31 +161,48 @@ pub fn display_key_once(key: &str) {
     println!();
 }
 
-/// Ask what the user did with the key.
+/// Ask where the user wants the key to live. The three options are
+/// orthogonal to wallet tier — any combination is valid:
+///
+///   - Software: live wallet app holds the key (MetaMask/Phantom/etc).
+///     Common for day-to-day hot wallets where you also have the seed
+///     phrase as backup.
+///   - Physical: only the seed phrase exists, on paper or metal. Common
+///     for cold/vault wallets where you want zero digital exposure.
+///   - Bitwarden: encrypted backup of the raw key in your BW vault.
+///     Appropriate when you have ONLY the private key (no seed phrase)
+///     and need a recoverable backup. Works for hot, warm, AND burner
+///     wallets — not a burner-only feature despite earlier labeling.
 pub fn ask_key_disposition() -> KeyDisposition {
     let choice = ask_choice(
-        "What did you do with it?",
+        "Where should the key live?",
         &[
-            "Imported into wallet software",
-            "Wrote it down / metal plate",
-            "It's a burner — store in Bitwarden",
+            "wallet software (MetaMask, Phantom, etc.)",
+            "seed phrase only (paper / metal plate)",
+            "Bitwarden (encrypted backup of the raw key)",
         ],
         Some(0),
     );
 
     match choice.as_str() {
-        "Imported into wallet software" => KeyDisposition::Software,
-        "Wrote it down / metal plate" => KeyDisposition::Physical,
-        "It's a burner — store in Bitwarden" => KeyDisposition::Bitwarden,
+        "wallet software (MetaMask, Phantom, etc.)" => KeyDisposition::Software,
+        "seed phrase only (paper / metal plate)" => KeyDisposition::Physical,
+        "Bitwarden (encrypted backup of the raw key)" => KeyDisposition::Bitwarden,
         _ => KeyDisposition::Software,
     }
 }
 
 pub enum KeyDisposition {
-    /// Key imported into wallet software (MetaMask, Phantom, etc.)
+    /// Key lives in wallet software (MetaMask, Phantom, etc.).
+    /// User has the wallet app and ideally also the seed phrase
+    /// as a recovery backup.
     Software,
-    /// Key written down or stamped on metal plate
+    /// Key written down or stamped on metal plate. The wallet
+    /// itself isn't kept on any digital device.
     Physical,
-    /// Key should be stored in Bitwarden (burner wallets)
+    /// Encrypted backup of the raw private key in Bitwarden.
+    /// Used when you have only the key (no seed) and want a
+    /// recoverable backup. Tier-independent — works for hot,
+    /// warm, vault, and burner wallets.
     Bitwarden,
 }
