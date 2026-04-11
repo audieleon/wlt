@@ -1,0 +1,14 @@
+{
+  "name": "wlt-safe-validator",
+  "version": "1.0.0",
+  "description": "Cross-checks chain/safe.rs CREATE2 predictions against the official @safe-global/protocol-kit reference implementation. Used to validate the hardcoded Safe contract constants when adding a new Safe version, or when investigating a wlt safe verify mismatch.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "predict": "node predict.mjs",
+    "dump": "node dump.mjs"
+  },
+  "dependencies": {
+    "@safe-global/protocol-kit": "^5.0.0"
+  }
+}

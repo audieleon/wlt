@@ -2,3 +2,9 @@
 *.db
 *.sqlite
 .env
+
+# Safe validator workspace dependencies — installed locally with
+# `npm install` in tests/safe-validator/ when needed. Not part of
+# the wlt build.
+tests/safe-validator/node_modules/
+tests/safe-validator/package-lock.json
