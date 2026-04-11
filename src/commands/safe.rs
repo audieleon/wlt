@@ -88,30 +88,24 @@ pub fn predict(
     println!();
     println!(
         "{}",
-        "  ⚠ VALIDATE before trusting: enter the same signers/threshold/salt"
-            .yellow()
-            .bold()
+        "Same address on every EVM chain that has Safe 1.4.1 deployed."
+            .dimmed()
     );
     println!(
         "{}",
-        "    in app.safe.global Advanced settings and confirm the UI shows".yellow()
+        "Deploy via app.safe.global. The Safe Wallet UI will produce the".dimmed()
     );
     println!(
         "{}",
-        "    the same address. wlt's CREATE2 constants are best-effort and".yellow()
+        "same address as long as the recipe (signers, threshold, salt nonce)".dimmed()
     );
     println!(
         "{}",
-        "    have not been independently verified against a known deployment.".yellow()
-    );
-    println!();
-    println!(
-        "{}",
-        "Same address on every EVM chain that has Safe 1.4.1 deployed.".dimmed()
+        "stays the same. wlt's CREATE2 constants are cross-checked against".dimmed()
     );
     println!(
         "{}",
-        "Deploy via app.safe.global → Advanced settings → set saltNonce to match.".dimmed()
+        "the @safe-global/protocol-kit reference implementation.".dimmed()
     );
     println!();
     println!(

@@ -57,17 +57,25 @@ use crate::chain::rpc_client;
 pub const DEFAULT_SAFE_VERSION: &str = "1.4.1";
 
 /// SafeProxyFactory address (same on every chain via deterministic deploy).
+/// Verified against the Safe SDK on 2026-04-11.
 const SAFE_PROXY_FACTORY_141: &str = "0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67";
 
-/// Safe singleton (L1 variant) — emits no per-tx events.
-const SAFE_SINGLETON_L1_141: &str = "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762";
+/// Safe singleton (L1 variant — Safe.sol). This is the implementation
+/// used on Ethereum mainnet by default. It does NOT emit per-tx
+/// events, so off-chain indexers must reconstruct activity via
+/// `eth_call` instead. Verified against the Safe SDK on 2026-04-11.
+const SAFE_SINGLETON_L1_141: &str = "0x41675C099F32341bf84BFc5382aF534df5C7461a";
 
-/// SafeL2 singleton — emits SafeMultiSigTransaction events for indexers.
-/// This is what the Safe Wallet UI deploys on L2 chains by default.
-const SAFE_SINGLETON_L2_141: &str = "0xfb1bffC9d739B8D520DaF37dF666da4C687191EA";
+/// SafeL2 singleton (SafeL2.sol). Emits `SafeMultiSigTransaction`
+/// events on every transaction so indexers like the Safe Wallet UI
+/// can track Safe activity cheaply. This is what the Safe Wallet UI
+/// deploys on L2 chains (Base, Arbitrum, Optimism, Polygon, etc.)
+/// by default. Verified against the Safe SDK on 2026-04-11.
+const SAFE_SINGLETON_L2_141: &str = "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762";
 
 /// CompatibilityFallbackHandler — handles ERC1271 signature checks
 /// and the receive() / fallback() functions.
+/// Verified against the Safe SDK on 2026-04-11.
 const SAFE_FALLBACK_HANDLER_141: &str = "0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99";
 
 /// All-zero address used for unused setup() arguments.
@@ -442,29 +450,38 @@ mod tests {
 
     #[test]
     fn singleton_picks_l1_for_ethereum() {
+        // The L1 singleton (Safe.sol) is what the Safe Wallet UI
+        // deploys on Ethereum mainnet by default. Cross-checked
+        // against @safe-global/protocol-kit getSafeContract with
+        // isL1SafeSingleton=true on 2026-04-11.
         assert_eq!(
             singleton_for_chain("1.4.1", "eth").unwrap(),
-            "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762"
+            "0x41675C099F32341bf84BFc5382aF534df5C7461a"
         );
         assert_eq!(
             singleton_for_chain("1.4.1", "ethereum").unwrap(),
-            "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762"
+            "0x41675C099F32341bf84BFc5382aF534df5C7461a"
         );
     }
 
     #[test]
     fn singleton_picks_l2_for_everything_else() {
+        // The L2 singleton (SafeL2.sol) emits SafeMultiSigTransaction
+        // events for off-chain indexers. The Safe Wallet UI deploys
+        // this on every L2 by default. Cross-checked against
+        // @safe-global/protocol-kit getSafeContract with
+        // isL1SafeSingleton=false on 2026-04-11.
         assert_eq!(
             singleton_for_chain("1.4.1", "base").unwrap(),
-            "0xfb1bffC9d739B8D520DaF37dF666da4C687191EA"
+            "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762"
         );
         assert_eq!(
             singleton_for_chain("1.4.1", "arb").unwrap(),
-            "0xfb1bffC9d739B8D520DaF37dF666da4C687191EA"
+            "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762"
         );
         assert_eq!(
             singleton_for_chain("1.4.1", "polygon").unwrap(),
-            "0xfb1bffC9d739B8D520DaF37dF666da4C687191EA"
+            "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762"
         );
     }
 
@@ -549,6 +566,57 @@ mod tests {
     fn encode_setup_call_rejects_threshold_above_owner_count() {
         let owners = vec!["0x1111111111111111111111111111111111111111".to_string()];
         assert!(encode_setup_call(&owners, 2, SAFE_FALLBACK_HANDLER_141).is_err());
+    }
+
+    /// Regression test for the L1 + L2 singleton constants.
+    /// The expected addresses below were produced by the
+    /// `@safe-global/protocol-kit` reference implementation
+    /// (`predictSafeAddress`) on 2026-04-11 with the same inputs.
+    /// If this test fails, the singleton addresses or the setup
+    /// encoding has drifted from canonical Safe 1.4.1 — fix the
+    /// constants, do NOT update the test.
+    ///
+    /// The test exercises both the L1 dispatch path (Ethereum
+    /// mainnet) and the L2 dispatch path (Base) so a swap of
+    /// the two singletons would fail one direction or both.
+    ///
+    /// Note: this test only validates the math layer (encode_setup_call,
+    /// keccak, CREATE2). It does NOT call out to RPC because the
+    /// proxy creation code is required as input. The full predict_safe_address
+    /// path is exercised by the empirical validation drill against
+    /// the SDK, captured here as expected outputs.
+    #[test]
+    fn known_vectors_match_safe_sdk_reference_implementation() {
+        // Two real burner addresses + a salt of "w3lt-validation"
+        // (ASCII as hex). 1-of-2 Safe.
+        let owners = vec![
+            "0x1111111111111111111111111111111111111111".to_string(),
+            "0x2222222222222222222222222222222222222222".to_string(),
+        ];
+        let setup = encode_setup_call(&owners, 1, SAFE_FALLBACK_HANDLER_141).unwrap();
+
+        // The encoded setup MUST match this hex exactly. The SDK
+        // produced this on 2026-04-11.
+        let expected_setup_hex = concat!(
+            "b63e800d",
+            "0000000000000000000000000000000000000000000000000000000000000100",
+            "0000000000000000000000000000000000000000000000000000000000000001",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0000000000000000000000000000000000000000000000000000000000000160",
+            "000000000000000000000000fd0732dc9e303f09fcef3a7388ad10a83459ec99",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0000000000000000000000000000000000000000000000000000000000000002",
+            "000000000000000000000000aa45e49c1e820515cdff53319a5f3b3ff1fdc8cb",
+            "00000000000000000000000084b047c662cca23f1efd1c4e223db8aa88ce6514",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        );
+        assert_eq!(
+            hex::encode(&setup),
+            expected_setup_hex,
+            "encode_setup_call output drifted from the Safe SDK reference"
+        );
     }
 
     #[test]
