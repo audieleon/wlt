@@ -217,6 +217,12 @@ enum Commands {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Rename a wallet locally and in Bitwarden.
+    /// Propagates to journal, signers, identities, and wallet_activity
+    /// via cascading FK updates inside a single transaction. Holds
+    /// the process write lock around the BW edit so a concurrent
+    /// `wlt sync --push` can't observe a half-renamed state.
+    Rename { old: String, new: String },
     /// Retire a burner and create a fresh replacement
     Replace { name: String },
     /// Remove a wallet from tracking
@@ -743,6 +749,12 @@ fn main() {
             }
             Commands::Emergency => {
                 if let Err(e) = commands::emergency::run() {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Rename { old, new } => {
+                if let Err(e) = commands::rename::run(&old, &new) {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }

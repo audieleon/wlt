@@ -14,6 +14,7 @@ pub mod note;
 pub mod notes;
 pub mod open;
 pub mod register;
+pub mod rename;
 pub mod replace;
 pub mod rm;
 pub mod rpc;

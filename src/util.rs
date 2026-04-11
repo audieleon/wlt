@@ -137,19 +137,35 @@ pub fn mark_wallet_synced(conn: &Connection, name: &str) -> Result<(), String> {
 /// only — rejects path separators, dot-traversal, whitespace, and other
 /// special characters that could confuse downstream tools.
 pub fn validate_owner(owner: &str) -> Result<(), String> {
-    if owner.is_empty() {
-        return Err("owner cannot be empty".to_string());
+    validate_identifier("owner", owner)
+}
+
+/// Validate that a `name` string is safe to use as a wallet name. Same
+/// rules as `validate_owner`: ASCII letters, digits, hyphen, underscore,
+/// 1-64 chars. Used by wlt create / register / rename to keep names
+/// safe for SQL primary keys, Bitwarden item names, and shell args.
+pub fn validate_wallet_name(name: &str) -> Result<(), String> {
+    validate_identifier("wallet name", name)
+}
+
+/// Shared identifier validator. Allows ASCII letters, digits, hyphen,
+/// underscore. 1-64 chars. The `field` argument is used in error
+/// messages so the user knows whether they got "owner" or "wallet name"
+/// rules wrong.
+fn validate_identifier(field: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(format!("{} cannot be empty", field));
     }
-    if owner.len() > 64 {
-        return Err("owner cannot exceed 64 characters".to_string());
+    if value.len() > 64 {
+        return Err(format!("{} cannot exceed 64 characters", field));
     }
-    if !owner
+    if !value
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err(format!(
-            "owner must be ASCII letters, digits, '-', or '_' (got '{}')",
-            owner
+            "{} must be ASCII letters, digits, '-', or '_' (got '{}')",
+            field, value
         ));
     }
     Ok(())
