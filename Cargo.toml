@@ -44,7 +44,7 @@ zeroize = { version = "1", features = ["derive"] }
 base64 = "0.22"
 comfy-table = "7"
 chrono = { version = "0.4", features = ["serde"] }
-colored = "2"
+colored = "3"
 dirs = "5"
 hex = "0.4"
 fs2 = "0.4"
