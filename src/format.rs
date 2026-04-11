@@ -116,6 +116,16 @@ pub fn to_bitwarden_notes(wallet: &Wallet) -> String {
     if let Some(ref risk) = wallet.accept_risk {
         lines.push(format!("accept_risk = {}", risk));
     }
+    // Safe deployment recipe — only meaningful for wallet_type=Safe.
+    // Recorded so the deployment is reproducible across chains and so
+    // `wlt safe verify` can recompute the predicted address from
+    // these inputs and check it matches the deployed address.
+    if let Some(ref v) = wallet.safe_version {
+        lines.push(format!("safe_version = {}", v));
+    }
+    if let Some(ref n) = wallet.safe_salt_nonce {
+        lines.push(format!("safe_salt_nonce = {}", n));
+    }
 
     // [signers] section
     // [signers] section. Format:
@@ -328,6 +338,8 @@ fn parse_wallet_field(wallet: &mut PartialWallet, line: &str) {
         "env_var" => wallet.env_var = Some(value.to_string()),
         "threshold" => wallet.threshold = Some(value.to_string()),
         "accept_risk" => wallet.accept_risk = Some(value.to_string()),
+        "safe_version" => wallet.safe_version = Some(value.to_string()),
+        "safe_salt_nonce" => wallet.safe_salt_nonce = Some(value.to_string()),
         _ => {}
     }
 }
@@ -479,6 +491,8 @@ pub struct PartialWallet {
     pub seed_ref: Option<String>,
     pub env_var: Option<String>,
     pub accept_risk: Option<String>,
+    pub safe_version: Option<String>,
+    pub safe_salt_nonce: Option<String>,
 }
 
 impl Default for PartialWallet {
@@ -503,6 +517,8 @@ impl Default for PartialWallet {
             seed_ref: None,
             env_var: None,
             accept_risk: None,
+            safe_version: None,
+            safe_salt_nonce: None,
         }
     }
 }
@@ -662,6 +678,8 @@ mod tests {
             seed_ref: Some("metal-plate-alpha".to_string()),
             env_var: None,
             accept_risk: None,
+            safe_version: None,
+            safe_salt_nonce: None,
         }
     }
 
@@ -756,6 +774,8 @@ mod tests {
             seed_ref: None,
             env_var: None,
             accept_risk: None,
+            safe_version: None,
+            safe_salt_nonce: None,
         };
         let notes = to_bitwarden_notes(&wallet);
         let parsed = from_bitwarden_notes(&notes).expect("should parse");
@@ -853,6 +873,8 @@ mod tests {
             seed_ref: None,
             env_var: None,
             accept_risk: None,
+            safe_version: None,
+            safe_salt_nonce: None,
         };
 
         let notes = to_bitwarden_notes(&wallet);
@@ -887,6 +909,8 @@ mod tests {
             seed_ref: None,
             env_var: Some("W3_SECRET_ETHEREUM".to_string()),
             accept_risk: None,
+            safe_version: None,
+            safe_salt_nonce: None,
         };
 
         let notes = to_bitwarden_notes(&wallet);
@@ -926,6 +950,8 @@ mod tests {
             seed_ref: None,
             env_var: None,
             accept_risk: None,
+            safe_version: None,
+            safe_salt_nonce: None,
         };
         let notes = to_bitwarden_notes(&wallet);
         let parsed = from_bitwarden_notes(&notes).expect("should parse");
@@ -962,6 +988,8 @@ mod tests {
             seed_ref: None,
             env_var: None,
             accept_risk: None,
+            safe_version: None,
+            safe_salt_nonce: None,
         };
         let notes = to_bitwarden_notes(&wallet);
         let parsed = from_bitwarden_notes(&notes).expect("should parse");
@@ -1023,6 +1051,8 @@ mod tests {
             seed_ref: None,
             env_var: None,
             accept_risk: None,
+            safe_version: None,
+            safe_salt_nonce: None,
         };
         let notes = to_bitwarden_notes(&wallet);
         let parsed = from_bitwarden_notes(&notes).expect("should parse");
@@ -1053,6 +1083,8 @@ mod tests {
             seed_ref: None,
             env_var: None,
             accept_risk: Some("Winding down, sweeping dust".to_string()),
+            safe_version: None,
+            safe_salt_nonce: None,
         };
 
         let notes = to_bitwarden_notes(&wallet);
@@ -1110,6 +1142,8 @@ mod tests {
             seed_ref: None,
             env_var: None,
             accept_risk: None,
+            safe_version: None,
+            safe_salt_nonce: None,
         };
 
         let notes = to_bitwarden_notes(&wallet);
@@ -1168,6 +1202,8 @@ mod tests {
             seed_ref: Some("phys-vault-bag".to_string()),
             env_var: None,
             accept_risk: None,
+            safe_version: None,
+            safe_salt_nonce: None,
         };
 
         let notes = to_bitwarden_notes(&wallet);

@@ -17,6 +17,7 @@ pub mod register;
 pub mod rename;
 pub mod replace;
 pub mod rm;
+pub mod safe;
 pub mod rpc;
 pub mod scan;
 pub mod screen;

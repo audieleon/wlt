@@ -205,6 +205,15 @@ pub struct SolSignature {
     pub block_time: Option<i64>,
 }
 
+/// Public eth_call escape hatch for callers that need to issue a
+/// custom JSON-RPC request and get the raw result back. Used by
+/// `chain::safe` to call `proxyCreationCode()` on the Safe factory.
+/// The body must be a complete JSON-RPC request with method, params,
+/// id, etc.
+pub fn raw_eth_call(rpc_url: &str, body: &Value) -> Result<Value, String> {
+    post_json(rpc_url, body)
+}
+
 // ── Internal ────────────────────────────────────────────────────────
 
 fn post_json(url: &str, body: &Value) -> Result<Value, String> {

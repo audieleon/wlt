@@ -254,6 +254,8 @@ pub fn run(
         seed_ref: None,
         env_var,
         accept_risk: None,
+        safe_version: None,
+        safe_salt_nonce: None,
     };
 
     // P1 reorder: if the key needs to live in Bitwarden, push it FIRST

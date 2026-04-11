@@ -347,6 +347,15 @@ pub struct Wallet {
     /// e.g., "2-of-3"
     pub threshold: Option<String>,
     pub signers: Vec<Signer>,
+    /// Safe contract version (e.g., "1.4.1"). Used by the Safe address
+    /// predictor to pick the right factory + singleton + fallback handler.
+    /// Only meaningful for `wallet_type = Safe`.
+    pub safe_version: Option<String>,
+    /// CREATE2 salt nonce used at Safe deployment time, as a 0x-prefixed
+    /// 32-byte hex string. Recorded so the deployment is reproducible
+    /// (re-deploying with the same recipe on another chain produces the
+    /// same address). Only meaningful for `wallet_type = Safe`.
+    pub safe_salt_nonce: Option<String>,
 
     // Metadata
     pub created: NaiveDate,

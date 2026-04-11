@@ -190,6 +190,17 @@ enum Commands {
         /// (e.g. "eth,base,bnb"). Each must match a chain in the registry.
         #[arg(long, value_delimiter = ',')]
         chains: Vec<String>,
+        /// Safe contract version (only meaningful for `safe`/`squads`).
+        /// Defaults to 1.4.1.
+        #[arg(long)]
+        safe_version: Option<String>,
+        /// CREATE2 salt nonce used at Safe deployment, as a 0x-prefixed
+        /// hex string. Recording it makes the deployment reproducible
+        /// (re-deploy with same recipe → same address on every chain)
+        /// and lets `wlt safe verify` confirm the deployed address
+        /// matches the recipe.
+        #[arg(long)]
+        salt_nonce: Option<String>,
     },
     /// Change metadata on a wallet.
     ///
@@ -336,6 +347,16 @@ enum Commands {
         #[arg(long)]
         new_machine: bool,
     },
+    /// Gnosis Safe deployment recipe management. `predict` computes
+    /// the deterministic Safe address from a recipe (signers,
+    /// threshold, salt nonce, chain) so you can know the deployment
+    /// address before clicking through the Safe Wallet UI. `verify`
+    /// recomputes the address for an already-tracked Safe wallet and
+    /// asserts it matches the deployed address.
+    Safe {
+        #[command(subcommand)]
+        action: SafeAction,
+    },
     /// Verify the local cache can be reproduced from Bitwarden.
     /// Read-only — diffs the live local DB against a fresh fetch and
     /// reports any drift, missing items, or wallets whose keys are
@@ -454,6 +475,40 @@ enum IdentityAction {
     },
     /// List all identities
     Ls,
+}
+
+#[derive(Subcommand)]
+enum SafeAction {
+    /// Compute the deterministic Safe address from a recipe.
+    Predict {
+        /// Comma-separated signer list. Each entry is either a local
+        /// wallet name (resolved via the wallets table) or a raw
+        /// 0x-prefixed EVM address.
+        #[arg(long)]
+        signers: String,
+        /// Number of signatures required (e.g. 2 for a 2-of-3).
+        #[arg(long)]
+        threshold: u64,
+        /// CREATE2 salt nonce as a 0x-prefixed hex string.
+        /// Defaults to 0x0 (the same default the Safe Wallet UI uses).
+        /// Use a unique nonce to deploy multiple Safes with the same
+        /// signer set without address collision.
+        #[arg(long)]
+        salt_nonce: Option<String>,
+        /// Chain id (e.g. base, eth, arb). Determines L1 vs L2
+        /// singleton selection.
+        #[arg(long)]
+        chain: String,
+        /// Safe contract version. Defaults to 1.4.1.
+        #[arg(long)]
+        safe_version: Option<String>,
+    },
+    /// Verify a tracked Safe wallet's deployed address against its
+    /// recorded recipe. Errors loudly if they don't match.
+    Verify {
+        /// Wallet name to verify (must be a tracked Safe).
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -583,8 +638,19 @@ fn main() {
                 tier,
                 owner,
                 chains,
+                safe_version,
+                salt_nonce,
             } => {
-                if let Err(e) = commands::register::run(what, name, address, tier, owner, chains) {
+                if let Err(e) = commands::register::run(
+                    what,
+                    name,
+                    address,
+                    tier,
+                    owner,
+                    chains,
+                    safe_version,
+                    salt_nonce,
+                ) {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }
@@ -614,6 +680,22 @@ fn main() {
                 yes,
             } => {
                 if let Err(e) = commands::scan::run(name, chain, deep, yes) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Safe { action } => {
+                let result = match action {
+                    SafeAction::Predict {
+                        signers,
+                        threshold,
+                        salt_nonce,
+                        chain,
+                        safe_version,
+                    } => commands::safe::predict(signers, threshold, salt_nonce, chain, safe_version),
+                    SafeAction::Verify { name } => commands::safe::verify(&name),
+                };
+                if let Err(e) = result {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }

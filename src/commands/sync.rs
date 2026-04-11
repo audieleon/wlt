@@ -1241,10 +1241,14 @@ fn insert_wallet(
             name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
             address, owner, status, origin, key_storage, threshold,
             created, last_audit, seed_ref, env_var, accept_risk, tags,
-            bw_item_id, bw_folder_id, bw_revision_date, updated_at, last_pushed_at
+            bw_item_id, bw_folder_id, bw_revision_date,
+            safe_version, safe_salt_nonce,
+            updated_at, last_pushed_at
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?22
+            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21,
+            ?22, ?23,
+            ?24, ?24
         )",
         rusqlite::params![
             name,
@@ -1268,6 +1272,8 @@ fn insert_wallet(
             bw_item_id,
             bw_folder_id,
             bw_revision_date,
+            p.safe_version,
+            p.safe_salt_nonce,
             now,
         ],
     )
@@ -1372,7 +1378,8 @@ fn load_wallet(conn: &Connection, name: &str) -> Result<Wallet, String> {
         .query_row(
             "SELECT name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
                     address, owner, status, origin, key_storage, threshold,
-                    created, last_audit, seed_ref, env_var, accept_risk, tags
+                    created, last_audit, seed_ref, env_var, accept_risk, tags,
+                    safe_version, safe_salt_nonce
              FROM wallets WHERE name = ?1",
             [name],
             |row| {
@@ -1408,6 +1415,8 @@ fn load_wallet(conn: &Connection, name: &str) -> Result<Wallet, String> {
                     seed_ref: row.get(14)?,
                     env_var: row.get(15)?,
                     accept_risk: row.get(16)?,
+                    safe_version: row.get(18)?,
+                    safe_salt_nonce: row.get(19)?,
                 })
             },
         )

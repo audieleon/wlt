@@ -174,6 +174,8 @@ pub fn import() -> Result<(), String> {
             seed_ref: None,
             env_var: None,
             accept_risk: None,
+            safe_version: None,
+            safe_salt_nonce: None,
         };
         match crate::commands::sync::push_wallet_with_key(&wallet, private_key.clone()) {
             Ok(ids) => Some(ids),
@@ -531,6 +533,8 @@ fn load_wallet_for_store(
                 seed_ref: None,
                 env_var: None,
                 accept_risk: None,
+                safe_version: None,
+                safe_salt_nonce: None,
             })
         },
     )

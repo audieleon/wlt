@@ -10,6 +10,7 @@ use colored::Colorize;
 use crate::model::*;
 use crate::prompt;
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     what_arg: Option<String>,
     name_arg: Option<String>,
@@ -17,7 +18,20 @@ pub fn run(
     tier_arg: Option<String>,
     owner_arg: Option<String>,
     chains_arg: Vec<String>,
+    safe_version_arg: Option<String>,
+    salt_nonce_arg: Option<String>,
 ) -> Result<(), String> {
+    // Safe-specific recipe fields are only valid for multisig types.
+    // Reject the flags up front for EOA registrations to avoid
+    // silently storing recipe metadata that doesn't apply.
+    let is_multisig = matches!(what_arg.as_deref(), Some("safe") | Some("squads"));
+    if !is_multisig && (safe_version_arg.is_some() || salt_nonce_arg.is_some()) {
+        return Err(
+            "--safe-version and --salt-nonce are only valid for `wlt register safe` \
+             or `wlt register squads`."
+                .to_string(),
+        );
+    }
     // Validate any chains passed via --chains against the registry so
     // we never store typoed entries that scan/show can't resolve.
     for c in &chains_arg {
@@ -172,6 +186,10 @@ pub fn run(
         seed_ref: None,
         env_var: None,
         accept_risk: None,
+        safe_version: safe_version_arg
+            .clone()
+            .or_else(|| if is_multisig { Some("1.4.1".to_string()) } else { None }),
+        safe_salt_nonce: salt_nonce_arg.clone(),
     };
 
     // P6: wrap insert + journal in a single transaction so a failure
@@ -185,10 +203,11 @@ pub fn run(
         "INSERT INTO wallets (
             name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
             address, owner, status, origin, key_storage, threshold,
-            created, last_audit, seed_ref, env_var, accept_risk, tags, updated_at
+            created, last_audit, seed_ref, env_var, accept_risk, tags,
+            safe_version, safe_salt_nonce, updated_at
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-            ?13, ?14, ?15, ?16, ?17, ?18, ?19
+            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21
         )",
         rusqlite::params![
             wallet.name,
@@ -209,6 +228,8 @@ pub fn run(
             wallet.env_var,
             wallet.accept_risk,
             wallet.tags.join(","),
+            wallet.safe_version,
+            wallet.safe_salt_nonce,
             now,
         ],
     )

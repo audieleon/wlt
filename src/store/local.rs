@@ -103,6 +103,8 @@ pub fn init_db() -> Result<Connection> {
             bw_item_id        TEXT,
             bw_folder_id      TEXT,
             bw_revision_date  TEXT,
+            safe_version      TEXT,
+            safe_salt_nonce   TEXT,
             updated_at        TEXT NOT NULL,
             last_pushed_at    TEXT
         );
@@ -183,7 +185,7 @@ pub fn init_db() -> Result<Connection> {
 
 /// Current schema version. Bump this and add a migration block
 /// in `run_migrations` whenever the schema changes.
-const CURRENT_SCHEMA_VERSION: i64 = 4;
+const CURRENT_SCHEMA_VERSION: i64 = 5;
 
 /// Apply schema migrations from whatever version the DB is on to
 /// `CURRENT_SCHEMA_VERSION`. Each migration is wrapped in a transaction
@@ -302,6 +304,35 @@ fn run_migrations(conn: &Connection) -> Result<()> {
             conn.execute("ALTER TABLE contacts ADD COLUMN bw_revision_date TEXT", [])?;
         }
         conn.execute("INSERT INTO _schema_version (version) VALUES (4)", [])?;
+    }
+
+    if version < 5 {
+        // v5: add Safe deployment recipe fields. safe_version is the
+        // Safe contract version (e.g. "1.4.1") and safe_salt_nonce is
+        // the CREATE2 salt the user picked when deploying. Both are
+        // NULL for non-multisig wallets and for legacy Safe rows that
+        // were registered without a recipe.
+        let has_version: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('wallets') WHERE name = 'safe_version'",
+                [],
+                |row| row.get::<_, i64>(0).map(|c| c > 0),
+            )
+            .unwrap_or(false);
+        if !has_version {
+            conn.execute("ALTER TABLE wallets ADD COLUMN safe_version TEXT", [])?;
+        }
+        let has_salt: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('wallets') WHERE name = 'safe_salt_nonce'",
+                [],
+                |row| row.get::<_, i64>(0).map(|c| c > 0),
+            )
+            .unwrap_or(false);
+        if !has_salt {
+            conn.execute("ALTER TABLE wallets ADD COLUMN safe_salt_nonce TEXT", [])?;
+        }
+        conn.execute("INSERT INTO _schema_version (version) VALUES (5)", [])?;
     }
 
     Ok(())
