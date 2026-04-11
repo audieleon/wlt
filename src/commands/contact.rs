@@ -4,6 +4,8 @@
 use chrono::Local;
 use colored::Colorize;
 
+use crate::store::bitwarden as bw;
+
 pub fn add(name: &str, address: &str, label: Option<String>) -> Result<(), String> {
     let conn = crate::util::db()?;
 
@@ -35,6 +37,11 @@ pub fn add(name: &str, address: &str, label: Option<String>) -> Result<(), Strin
     let today = Local::now().date_naive().to_string();
     let now = Local::now().to_rfc3339();
 
+    // Explicitly NULL out last_pushed_at on conflict so the dirty
+    // detector (`updated_at > last_pushed_at`) sees the row as dirty
+    // even if updated_at and last_pushed_at land in the same RFC3339
+    // second. Without this, an edge race could let an updated contact
+    // remain "clean" and skip the next sync push.
     conn.execute(
         "INSERT INTO contacts (name, address, label, chain_family, added, tags, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, '', ?6)
@@ -42,7 +49,8 @@ pub fn add(name: &str, address: &str, label: Option<String>) -> Result<(), Strin
              address = excluded.address,
              label = excluded.label,
              chain_family = excluded.chain_family,
-             updated_at = excluded.updated_at",
+             updated_at = excluded.updated_at,
+             last_pushed_at = NULL",
         rusqlite::params![name, address, label_val, chain_family, today, now],
     )
     .map_err(|e| format!("Failed to add contact: {}", e))?;
@@ -58,6 +66,42 @@ pub fn add(name: &str, address: &str, label: Option<String>) -> Result<(), Strin
 
 pub fn remove(name: &str) -> Result<(), String> {
     let conn = crate::util::db()?;
+
+    // Look up the BW item id so we can also delete it from Bitwarden
+    // (matching `wlt rm` semantics — without this, the next pull would
+    // resurrect the contact). The lookup also serves as the existence
+    // check; if no row is returned, the contact doesn't exist.
+    let bw_item_id: Option<String> = match conn.query_row(
+        "SELECT bw_item_id FROM contacts WHERE name = ?1",
+        [name],
+        |row| row.get::<_, Option<String>>(0),
+    ) {
+        Ok(id) => id,
+        Err(_) => return Err(format!("Contact '{}' not found.", name)),
+    };
+
+    // If the contact is in Bitwarden, propagate the delete first.
+    // Hold the process write lock so a concurrent `wlt sync --push`
+    // can't observe a half-deleted state.
+    if let Some(id) = bw_item_id.as_deref().filter(|s| !s.is_empty()) {
+        let _lock = crate::util::WriteLock::acquire()?;
+        let session = std::env::var("BW_SESSION").unwrap_or_default();
+        if session.is_empty() || bw::get_status() != bw::BwStatus::Unlocked {
+            return Err(format!(
+                "Bitwarden session required to delete remote item for contact {}.\n\
+                 Run: export BW_SESSION=$(bw unlock --raw) and try again.",
+                name
+            ));
+        }
+        bw::delete_item(&session, id)
+            .map_err(|e| format!("Failed to delete Bitwarden contact item {}: {}", id, e))?;
+        bw::sync_vault(&session).ok();
+        println!(
+            "  {} Bitwarden contact item {} moved to trash",
+            "✓".dimmed(),
+            name
+        );
+    }
 
     let rows = conn
         .execute("DELETE FROM contacts WHERE name = ?1", [name])

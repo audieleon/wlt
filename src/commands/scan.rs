@@ -210,8 +210,17 @@ fn scan_one(
 ) -> Result<ScanResult, String> {
     let now = Local::now().to_rfc3339();
 
+    // Wrap the read-then-write in a transaction so two concurrent
+    // `wlt scan` invocations can't both read the same prior state
+    // and have one of their writes silently overwritten by the
+    // other. With WAL + busy_timeout, the second tx waits briefly
+    // and then sees the first one's commit.
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to begin scan transaction: {}", e))?;
+
     // Look up prior state
-    let prior: Option<(Option<i64>, Option<String>)> = conn
+    let prior: Option<(Option<i64>, Option<String>)> = tx
         .query_row(
             "SELECT last_nonce, last_tx_hash FROM wallet_activity
              WHERE wallet_name = ?1 AND chain = ?2",
@@ -226,88 +235,98 @@ fn scan_one(
         .as_ref()
         .and_then(|(n, _)| n.and_then(|v| if v >= 0 { Some(v as u64) } else { None }));
 
-    match chain.family {
+    let result = match chain.family {
         ChainFamily::Evm | ChainFamily::Bitcoin => {
             // Tier 1: nonce probe
             let new_nonce = rpc_client::eth_get_transaction_count(rpc_url, &wallet.address)?;
 
             // Skip silent zero-activity if we've never seen this wallet here
             if new_nonce == 0 && prior_nonce.is_none() {
-                return Ok(ScanResult::NoActivity);
-            }
-
-            // Update timestamp regardless
-            let unchanged = prior_nonce == Some(new_nonce);
-            if unchanged && !deep {
-                upsert_activity_minimal(conn, &wallet.name, chain.id, new_nonce, &now)?;
-                return Ok(ScanResult::Existing { nonce: new_nonce });
-            }
-
-            // Tier 2: rich detail (when supported)
-            let detail = if rpc_url.contains("alchemy.com") {
-                fetch_evm_detail(rpc_url, &wallet.address).ok()
+                ScanResult::NoActivity
             } else {
-                None
-            };
+                // Update timestamp regardless
+                let unchanged = prior_nonce == Some(new_nonce);
+                if unchanged && !deep {
+                    upsert_activity_minimal(&tx, &wallet.name, chain.id, new_nonce, &now)?;
+                    ScanResult::Existing { nonce: new_nonce }
+                } else {
+                    // Tier 2: rich detail (when supported)
+                    let detail = if rpc_url.contains("alchemy.com") {
+                        fetch_evm_detail(rpc_url, &wallet.address).ok()
+                    } else {
+                        None
+                    };
 
-            let last_tx_hash = detail.as_ref().and_then(|d| d.last_hash.clone());
-            let last_block = detail.as_ref().and_then(|d| d.last_block);
-            upsert_activity(
-                conn,
-                &wallet.name,
-                chain.id,
-                Some(new_nonce as i64),
-                last_tx_hash.as_deref(),
-                last_block.map(|b| b as i64),
-                None,
-                &now,
-            )?;
+                    let last_tx_hash = detail.as_ref().and_then(|d| d.last_hash.clone());
+                    let last_block = detail.as_ref().and_then(|d| d.last_block);
+                    upsert_activity(
+                        &tx,
+                        &wallet.name,
+                        chain.id,
+                        Some(new_nonce as i64),
+                        last_tx_hash.as_deref(),
+                        last_block.map(|b| b as i64),
+                        None,
+                        &now,
+                    )?;
 
-            Ok(ScanResult::New {
-                old_nonce: prior_nonce,
-                new_nonce,
-                detail: detail.map(|d| d.summary),
-            })
+                    ScanResult::New {
+                        old_nonce: prior_nonce,
+                        new_nonce,
+                        detail: detail.map(|d| d.summary),
+                    }
+                }
+            }
         }
         ChainFamily::Solana => {
             let sigs = rpc_client::sol_get_signatures(rpc_url, &wallet.address)?;
             if sigs.is_empty() {
                 if prior.is_none() {
-                    return Ok(ScanResult::NoActivity);
+                    ScanResult::NoActivity
+                } else {
+                    upsert_activity_minimal(&tx, &wallet.name, chain.id, 0, &now)?;
+                    ScanResult::Existing { nonce: 0 }
                 }
-                upsert_activity_minimal(conn, &wallet.name, chain.id, 0, &now)?;
-                return Ok(ScanResult::Existing { nonce: 0 });
+            } else {
+                let latest = &sigs[0];
+                let prior_hash = prior.as_ref().and_then(|(_, h)| h.clone());
+
+                let unchanged = prior_hash.as_deref() == Some(latest.signature.as_str());
+                if unchanged && !deep {
+                    upsert_activity_minimal(
+                        &tx,
+                        &wallet.name,
+                        chain.id,
+                        sigs.len() as u64,
+                        &now,
+                    )?;
+                    ScanResult::Existing {
+                        nonce: sigs.len() as u64,
+                    }
+                } else {
+                    upsert_activity(
+                        &tx,
+                        &wallet.name,
+                        chain.id,
+                        Some(sigs.len() as i64),
+                        Some(&latest.signature),
+                        Some(latest.slot as i64),
+                        latest.block_time.map(|t| t.to_string()),
+                        &now,
+                    )?;
+                    ScanResult::New {
+                        old_nonce: prior_nonce,
+                        new_nonce: sigs.len() as u64,
+                        detail: Some(format!("slot {}", latest.slot)),
+                    }
+                }
             }
-
-            let latest = &sigs[0];
-            let prior_hash = prior.as_ref().and_then(|(_, h)| h.clone());
-
-            let unchanged = prior_hash.as_deref() == Some(latest.signature.as_str());
-            if unchanged && !deep {
-                upsert_activity_minimal(conn, &wallet.name, chain.id, sigs.len() as u64, &now)?;
-                return Ok(ScanResult::Existing {
-                    nonce: sigs.len() as u64,
-                });
-            }
-
-            upsert_activity(
-                conn,
-                &wallet.name,
-                chain.id,
-                Some(sigs.len() as i64),
-                Some(&latest.signature),
-                Some(latest.slot as i64),
-                latest.block_time.map(|t| t.to_string()),
-                &now,
-            )?;
-
-            Ok(ScanResult::New {
-                old_nonce: prior_nonce,
-                new_nonce: sigs.len() as u64,
-                detail: Some(format!("slot {}", latest.slot)),
-            })
         }
-    }
+    };
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit scan: {}", e))?;
+    Ok(result)
 }
 
 struct EvmDetail {

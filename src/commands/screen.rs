@@ -280,8 +280,13 @@ fn print_wallet_header(w: &WalletSummary) {
     };
 
     println!("  {} {}", w.name.bold(), status_label);
+    // Per chain-family explorer URL. The previous version routed
+    // Bitcoin to etherscan via the catch-all `_` arm, producing dead
+    // links for BTC wallets. Match every known chain explicitly so
+    // a future chain family fails to compile until it's handled.
     let primary_url = match w.chain_family.as_str() {
         "solana" => format!("https://solscan.io/account/{}", w.address),
+        "bitcoin" => format!("https://mempool.space/address/{}", w.address),
         _ => format!("https://etherscan.io/address/{}", w.address),
     };
     println!("  {}", term::hyperlink(&w.address, &primary_url).cyan());

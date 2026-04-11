@@ -191,17 +191,17 @@ enum Commands {
         #[arg(long, value_delimiter = ',')]
         chains: Vec<String>,
     },
-    /// Change metadata on a wallet
+    /// Change metadata on a wallet.
+    ///
+    /// Note: per-signer fields like device and software are managed
+    /// via `wlt signer update <multisig> <signer> --device/--software`,
+    /// not here. The wallet row only stores wallet-level metadata.
     Update {
         name: String,
         #[arg(long)]
         tier: Option<String>,
         #[arg(long)]
         owner: Option<String>,
-        #[arg(long)]
-        device: Option<String>,
-        #[arg(long)]
-        software: Option<String>,
         #[arg(long)]
         seed_ref: Option<String>,
         #[arg(long)]
@@ -213,7 +213,7 @@ enum Commands {
         /// Pass an empty string to clear: --chains ""
         #[arg(long, value_delimiter = ',')]
         chains: Option<Vec<String>>,
-        /// Skip confirmation prompts (e.g. for tier changes)
+        /// Skip confirmation prompts (e.g. for tier or owner changes)
         #[arg(long, short)]
         yes: bool,
     },
@@ -628,8 +628,6 @@ fn main() {
                 name,
                 tier,
                 owner,
-                device,
-                software,
                 seed_ref,
                 env_var,
                 accept_risk,
@@ -640,8 +638,6 @@ fn main() {
                     &name,
                     tier,
                     owner,
-                    device,
-                    software,
                     seed_ref,
                     env_var,
                     accept_risk,

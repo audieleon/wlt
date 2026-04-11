@@ -213,14 +213,18 @@ pub fn from_bitwarden_notes(notes: &str) -> Option<PartialWallet> {
             continue;
         }
 
-        // Section headers
+        // Section headers. Trim whitespace inside the brackets so a
+        // mangled "[ wallet]" or "[wallet ]" still matches the right
+        // section. Also lowercase for case-insensitive matching since
+        // some BW clients normalize differently.
         if line.starts_with('[') && line.ends_with(']') {
-            section = match line {
-                "[wallet]" => "wallet",
-                "[signers]" => "signers",
-                "[identities]" => "identities",
-                "[tags]" => "tags",
-                "[journal]" => "journal",
+            let inner = line[1..line.len() - 1].trim().to_lowercase();
+            section = match inner.as_str() {
+                "wallet" => "wallet",
+                "signers" => "signers",
+                "identities" => "identities",
+                "tags" => "tags",
+                "journal" => "journal",
                 _ => "",
             };
             continue;
@@ -281,18 +285,10 @@ fn parse_wallet_field(wallet: &mut PartialWallet, line: &str) {
             }
         }
         "chains_deployed" => {
-            wallet.chains_deployed = value
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
+            wallet.chains_deployed = parse_chain_list("chains_deployed", value);
         }
         "chains_planned" => {
-            wallet.chains_planned = value
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
+            wallet.chains_planned = parse_chain_list("chains_planned", value);
         }
         "owner" => wallet.owner = value.to_string(),
         "status" => {
@@ -310,8 +306,24 @@ fn parse_wallet_field(wallet: &mut PartialWallet, line: &str) {
                 wallet.key_storage = k;
             }
         }
-        "created" => wallet.created = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok(),
-        "last_audit" => wallet.last_audit = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok(),
+        "created" => match NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+            Ok(d) => wallet.created = Some(d),
+            Err(e) => {
+                eprintln!(
+                    "warning: ignoring malformed `created` date in Bitwarden notes ({}): {}",
+                    value, e
+                );
+            }
+        },
+        "last_audit" => match NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+            Ok(d) => wallet.last_audit = Some(d),
+            Err(e) => {
+                eprintln!(
+                    "warning: ignoring malformed `last_audit` date in Bitwarden notes ({}): {}",
+                    value, e
+                );
+            }
+        },
         "seed_ref" => wallet.seed_ref = Some(value.to_string()),
         "env_var" => wallet.env_var = Some(value.to_string()),
         "threshold" => wallet.threshold = Some(value.to_string()),
@@ -365,6 +377,29 @@ fn parse_identity(line: &str) -> Option<Identity> {
     })
 }
 
+/// Parse a comma-separated chain list and validate each entry against
+/// the chain registry. Unknown chains are dropped with a warning instead
+/// of being silently kept (which would break `wlt scan` later when it
+/// tries to look up an RPC for a typo'd chain id).
+fn parse_chain_list(field: &str, value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .filter_map(|c| {
+            if crate::chain::registry::validate(&c).is_ok() {
+                Some(c)
+            } else {
+                eprintln!(
+                    "warning: dropping unknown chain '{}' from {} during pull",
+                    c, field
+                );
+                None
+            }
+        })
+        .collect()
+}
+
 fn parse_journal_entry(line: &str) -> Option<JournalEntry> {
     let parts: Vec<&str> = line.splitn(3, '|').map(|s| s.trim()).collect();
     if parts.is_empty() {
@@ -376,6 +411,18 @@ fn parse_journal_entry(line: &str) -> Option<JournalEntry> {
     // Helper: restore escape sequences in text fields back to control chars
     let restore = unescape_text;
 
+    // Single-piece entry: just a date with no body. Preserve it as
+    // an empty-text journal entry instead of silently dropping the row.
+    // Empty journal lines do happen in old data.
+    if parts.len() == 1 {
+        return Some(JournalEntry {
+            date,
+            text: String::new(),
+            tx_hash: None,
+            tx_chain: None,
+        });
+    }
+
     if parts.len() == 2 {
         // date | text
         return Some(JournalEntry {
@@ -386,31 +433,28 @@ fn parse_journal_entry(line: &str) -> Option<JournalEntry> {
         });
     }
 
-    if parts.len() >= 3 {
-        // Check if middle part is a tx reference
-        let middle = parts[1];
-        if let Some(tx_ref) = middle.strip_prefix("tx:") {
-            let (hash, chain) = tx_ref
-                .rsplit_once(':')
-                .map(|(h, c)| (h.to_string(), c.to_string()))
-                .unwrap_or_else(|| (tx_ref.to_string(), "eth".to_string()));
-            return Some(JournalEntry {
-                date,
-                text: restore(parts[2]),
-                tx_hash: Some(hash),
-                tx_chain: Some(chain),
-            });
-        }
-        // Not a tx — text contained a literal pipe. Reassemble.
+    // parts.len() == 3
+    // Check if middle part is a tx reference
+    let middle = parts[1];
+    if let Some(tx_ref) = middle.strip_prefix("tx:") {
+        let (hash, chain) = tx_ref
+            .rsplit_once(':')
+            .map(|(h, c)| (h.to_string(), c.to_string()))
+            .unwrap_or_else(|| (tx_ref.to_string(), "eth".to_string()));
         return Some(JournalEntry {
             date,
-            text: restore(&format!("{} | {}", parts[1], parts[2])),
-            tx_hash: None,
-            tx_chain: None,
+            text: restore(parts[2]),
+            tx_hash: Some(hash),
+            tx_chain: Some(chain),
         });
     }
-
-    None
+    // Not a tx — text contained a literal pipe. Reassemble.
+    Some(JournalEntry {
+        date,
+        text: restore(&format!("{} | {}", parts[1], parts[2])),
+        tx_hash: None,
+        tx_chain: None,
+    })
 }
 
 /// Partial wallet data parsed from Bitwarden notes.
@@ -1044,7 +1088,7 @@ mod tests {
             tier: Tier::Burner,
             wallet_type: WalletType::Eoa,
             chain_family: ChainFamily::Solana,
-            chains_deployed: vec!["solana".to_string()],
+            chains_deployed: vec!["sol".to_string()],
             chains_planned: Vec::new(),
             address: address.clone(),
             owner: "personal".to_string(),
@@ -1074,7 +1118,7 @@ mod tests {
         assert_eq!(parsed.tier, Tier::Burner);
         assert_eq!(parsed.chain_family, ChainFamily::Solana);
         assert_eq!(parsed.key_storage, KeyStorage::Bitwarden);
-        assert_eq!(parsed.chains_deployed, vec!["solana".to_string()]);
+        assert_eq!(parsed.chains_deployed, vec!["sol".to_string()]);
         assert_eq!(parsed.tags, vec!["test".to_string()]);
         assert_eq!(parsed.journal.len(), 1);
         assert_eq!(parsed.journal[0].text, "Created by Solana e2e test");
@@ -1107,7 +1151,7 @@ mod tests {
             tier: Tier::Vault,
             wallet_type: WalletType::Eoa,
             chain_family: ChainFamily::Solana,
-            chains_deployed: vec!["solana".to_string()],
+            chains_deployed: vec!["sol".to_string()],
             chains_planned: Vec::new(),
             address: address.clone(),
             owner: "personal".to_string(),

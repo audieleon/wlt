@@ -1207,35 +1207,54 @@ fn insert_wallet(
     )
     .map_err(|e| format!("Failed to insert wallet {}: {}", name, e))?;
 
+    // Use INSERT OR IGNORE for signers and identities so a duplicate
+    // name (which can happen if a BW item was manually edited and
+    // saved with two signers sharing the same name) doesn't abort
+    // the entire pull transaction. The first occurrence wins; we
+    // print a warning so the user knows to investigate.
     for s in &p.signers {
-        conn.execute(
-            "INSERT INTO signers (wallet_name, name, address, device, software, browser_profile, derivation_path)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            rusqlite::params![
-                name,
-                s.name,
-                s.address,
-                s.device,
-                s.software,
-                s.browser_profile,
-                s.derivation_path,
-            ],
-        )
-        .map_err(|e| format!("Failed to insert signer for {}: {}", name, e))?;
+        let rows = conn
+            .execute(
+                "INSERT OR IGNORE INTO signers (wallet_name, name, address, device, software, browser_profile, derivation_path)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![
+                    name,
+                    s.name,
+                    s.address,
+                    s.device,
+                    s.software,
+                    s.browser_profile,
+                    s.derivation_path,
+                ],
+            )
+            .map_err(|e| format!("Failed to insert signer for {}: {}", name, e))?;
+        if rows == 0 {
+            eprintln!(
+                "warning: duplicate signer '{}' on '{}' — kept the first occurrence, dropped the rest",
+                s.name, name
+            );
+        }
     }
 
     for id in &p.identities {
-        conn.execute(
-            "INSERT INTO identities (wallet_name, identity_type, value, expires)
-             VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![
-                name,
-                id.identity_type,
-                id.value,
-                id.expires.map(|d| d.to_string()),
-            ],
-        )
-        .map_err(|e| format!("Failed to insert identity for {}: {}", name, e))?;
+        let rows = conn
+            .execute(
+                "INSERT OR IGNORE INTO identities (wallet_name, identity_type, value, expires)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    name,
+                    id.identity_type,
+                    id.value,
+                    id.expires.map(|d| d.to_string()),
+                ],
+            )
+            .map_err(|e| format!("Failed to insert identity for {}: {}", name, e))?;
+        if rows == 0 {
+            eprintln!(
+                "warning: duplicate identity '{}' on '{}' — kept the first occurrence, dropped the rest",
+                id.identity_type, name
+            );
+        }
     }
 
     for entry in &p.journal {

@@ -70,9 +70,13 @@ pub fn init_db() -> Result<Connection> {
     // blocking. Without it, two `wlt` invocations on the same DB
     // serialize on a global lock and can fail with "database is locked".
     // foreign_keys=ON ensures CASCADE works on rm.
+    // busy_timeout makes lock contention wait up to 5s instead of
+    // failing immediately with SQLITE_BUSY — important for
+    // concurrent `wlt` invocations.
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;
-         PRAGMA foreign_keys=ON;",
+         PRAGMA foreign_keys=ON;
+         PRAGMA busy_timeout=5000;",
     )?;
 
     conn.execute_batch(

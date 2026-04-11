@@ -318,11 +318,7 @@ fn format_key_storage(k: &str) -> colored::ColoredString {
 }
 
 fn shorten_address(addr: &str) -> String {
-    if addr.len() > 12 {
-        format!("{}...{}", &addr[..6], &addr[addr.len() - 4..])
-    } else {
-        addr.to_string()
-    }
+    crate::util::shorten_for_display(addr)
 }
 
 fn format_tx_link(hash: &str, chain: &str) -> String {

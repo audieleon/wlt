@@ -278,6 +278,21 @@ impl Drop for WriteLock {
     }
 }
 
+/// Shorten a string to "first6...last4" for compact display.
+/// Char-aware (not byte-aware) so a non-ASCII string can't panic
+/// at a non-char-boundary. Used for wallet addresses and similar
+/// short identifiers in `show`, `ls`, and `dashboard` rendering.
+pub fn shorten_for_display(s: &str) -> String {
+    let count = s.chars().count();
+    if count > 12 {
+        let head: String = s.chars().take(6).collect();
+        let tail: String = s.chars().skip(count - 4).collect();
+        format!("{}...{}", head, tail)
+    } else {
+        s.to_string()
+    }
+}
+
 /// Escape SQL LIKE wildcards (`%`, `_`, `\`) so user input matches literally.
 /// Pair with `LIKE '%' || ? || '%' ESCAPE '\\'` clauses.
 pub fn escape_like(input: &str) -> String {

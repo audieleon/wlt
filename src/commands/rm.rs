@@ -115,6 +115,16 @@ pub fn run(name: &str, force: bool, keep_remote: bool) -> Result<(), String> {
     // back to --keep-remote. Deleting local first then finding BW
     // still has the item would be worst-case: the local "delete" is
     // silently undone on the next pull without the user knowing.
+    //
+    // Hold the process write lock for the duration of the BW delete
+    // and the local delete so a concurrent `wlt sync --push` can't
+    // observe a half-deleted state and re-push the wallet under us.
+    let _lock = if delete_remote {
+        Some(crate::util::WriteLock::acquire()?)
+    } else {
+        None
+    };
+
     if delete_remote {
         let session = std::env::var("BW_SESSION").unwrap_or_default();
         if session.is_empty() || bw::get_status() != bw::BwStatus::Unlocked {

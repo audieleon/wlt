@@ -11,27 +11,12 @@ pub fn run(
     name: &str,
     tier: Option<String>,
     owner: Option<String>,
-    device: Option<String>,
-    software: Option<String>,
     seed_ref: Option<String>,
     env_var: Option<String>,
     accept_risk: Option<String>,
     chains: Option<Vec<String>>,
     yes: bool,
 ) -> Result<(), String> {
-    // --device and --software live on signer rows, not on the wallet.
-    // Historically these args were accepted and silently dropped. Now
-    // we reject them loudly so the user knows to use the right command.
-    if device.is_some() || software.is_some() {
-        return Err(
-            "--device and --software are per-signer fields, not per-wallet. \
-             Use `wlt signer update <multisig> <signer-name> --device/--software` \
-             for multisig signers, or edit the wallet's primary signer via \
-             that command."
-                .to_string(),
-        );
-    }
-
     let conn = crate::util::db()?;
 
     // Verify wallet exists
@@ -82,6 +67,33 @@ pub fn run(
         changes.push(("tier", t));
     }
     if let Some(o) = owner {
+        // Owner change moves the wallet to a different `Wallets/{Owner}`
+        // folder in Bitwarden on the next sync, which effectively
+        // splits identity. Confirm the change explicitly unless --yes
+        // was passed (same convention as tier change above).
+        let current_owner: String = conn
+            .query_row("SELECT owner FROM wallets WHERE name = ?1", [name], |row| {
+                row.get(0)
+            })
+            .map_err(|e| format!("Failed to read current owner: {}", e))?;
+        if current_owner != o && !yes {
+            use std::io::{self, Write};
+            println!("⚠ owner change: {} → {}", current_owner, o);
+            println!(
+                "{}",
+                "  This will move the wallet to a different Bitwarden folder on the next sync."
+                    .dimmed()
+            );
+            print!("Type the new owner to confirm: ");
+            io::stdout().flush().ok();
+            let mut input = String::new();
+            io::stdin()
+                .read_line(&mut input)
+                .map_err(|e| format!("Failed to read input: {}", e))?;
+            if input.trim() != o {
+                return Err("Owner change cancelled.".to_string());
+            }
+        }
         sets.push(format!("owner = ?{}", params.len() + 1));
         params.push(Box::new(o.clone()));
         changes.push(("owner", o));

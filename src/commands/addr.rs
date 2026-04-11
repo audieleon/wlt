@@ -35,28 +35,43 @@ pub fn run(name: &str, copy: bool) -> Result<(), String> {
 
 fn copy_to_clipboard(text: &str) -> Result<(), String> {
     // Try pbcopy first (macOS), fall back to xclip (Linux), then xsel.
+    // Track the last real error so a "found but failed" outcome
+    // produces a useful message instead of the generic
+    // "no clipboard utility found".
+    let mut last_err: Option<String> = None;
     for (cmd, args) in &[
         ("pbcopy", vec![]),
         ("xclip", vec!["-selection", "clipboard"]),
         ("xsel", vec!["--clipboard", "--input"]),
     ] {
-        if let Ok(mut child) = Command::new(cmd)
+        let spawn_result = Command::new(cmd)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(text.as_bytes());
+            .spawn();
+        let mut child = match spawn_result {
+            Ok(c) => c,
+            Err(_) => continue, // command not found — try the next
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            if let Err(e) = stdin.write_all(text.as_bytes()) {
+                last_err = Some(format!("{}: write failed: {}", cmd, e));
+                continue;
             }
-            let status = child
-                .wait()
-                .map_err(|e| format!("Clipboard command failed: {}", e))?;
-            if status.success() {
-                return Ok(());
+        }
+        match child.wait() {
+            Ok(s) if s.success() => return Ok(()),
+            Ok(s) => {
+                last_err = Some(format!("{} exited {}", cmd, s));
+            }
+            Err(e) => {
+                last_err = Some(format!("{}: wait failed: {}", cmd, e));
             }
         }
     }
-    Err("No clipboard utility found (tried pbcopy, xclip, xsel).".to_string())
+    Err(match last_err {
+        Some(e) => format!("Clipboard copy failed: {}", e),
+        None => "No clipboard utility found (tried pbcopy, xclip, xsel).".to_string(),
+    })
 }

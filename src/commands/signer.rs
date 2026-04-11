@@ -103,6 +103,38 @@ pub fn add(multisig: &str) -> Result<(), String> {
 pub fn remove(multisig: &str, name: &str) -> Result<(), String> {
     let conn = crate::util::db()?;
 
+    // Removing a signer affects the multisig's threshold semantics
+    // (e.g. a 2-of-3 with one signer removed becomes effectively 2-of-2,
+    // and you'd better have a plan for the missing third). Require
+    // typing the signer name to confirm so a fat-finger can't silently
+    // change the threshold model.
+    {
+        use std::io::{self, Write};
+        println!();
+        println!(
+            "{}",
+            format!(
+                "⚠ Removing signer {} from {} affects the multisig threshold.",
+                name, multisig
+            )
+            .yellow()
+            .bold()
+        );
+        println!(
+            "{}",
+            "  Make sure your multisig still has enough remaining signers.".dimmed()
+        );
+        print!("Type the signer name to confirm removal: ");
+        io::stdout().flush().ok();
+        let mut input = String::new();
+        io::stdin()
+            .read_line(&mut input)
+            .map_err(|e| format!("Failed to read input: {}", e))?;
+        if input.trim() != name {
+            return Err("Signer removal cancelled.".to_string());
+        }
+    }
+
     // P6: wrap the DELETE + bump + journal in a single transaction so
     // a partial failure doesn't leave a half-removed signer state.
     // Also: if the signer doesn't exist we want to bail BEFORE touching

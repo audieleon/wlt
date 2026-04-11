@@ -15,7 +15,7 @@ use solana_sdk::{
     signature::{Keypair, Signer},
     signer::SeedDerivable,
 };
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// A generated Solana wallet with mnemonic seed phrase.
 pub struct SolWalletWithSeed {
@@ -48,20 +48,28 @@ impl Drop for SolKeypair {
 ///
 /// Uses 24-word mnemonic (256 bits of entropy). The Phantom-compatible
 /// derivation path is m/44'/501'/0'/0'.
+///
+/// Secret-handling invariant: the BIP-39 seed and the raw 64-byte
+/// keypair bytes are wrapped in `Zeroizing<...>` so memory is wiped
+/// on drop. The Solana SDK Keypair itself zeroizes on Drop.
 pub fn generate_with_mnemonic() -> Result<SolWalletWithSeed, String> {
     let mnemonic =
         Mnemonic::generate(24).map_err(|e| format!("mnemonic generation failed: {}", e))?;
     let mnemonic_phrase = mnemonic.to_string();
-    let seed = mnemonic.to_seed("");
+    let seed: Zeroizing<[u8; 64]> = Zeroizing::new(mnemonic.to_seed(""));
 
     // Solana SDK derives directly from a seed via BIP-32 ed25519.
     // The standard Phantom path is m/44'/501'/0'/0' (account=0, change=0).
     let path = DerivationPath::new_bip44(Some(0), Some(0));
-    let keypair = Keypair::from_seed_and_derivation_path(&seed, Some(path))
+    let keypair = Keypair::from_seed_and_derivation_path(&*seed, Some(path))
         .map_err(|e| format!("derivation failed: {}", e))?;
 
     let address = keypair.pubkey().to_string();
-    let private_key = bs58::encode(keypair.to_bytes()).into_string();
+    // Wrap the raw 64-byte keypair bytes in Zeroizing so the
+    // intermediate buffer doesn't linger after we hand off the
+    // base58-encoded string.
+    let kp_bytes: Zeroizing<[u8; 64]> = Zeroizing::new(keypair.to_bytes());
+    let private_key = bs58::encode(&*kp_bytes).into_string();
 
     Ok(SolWalletWithSeed {
         address,
@@ -75,7 +83,10 @@ pub fn generate_with_mnemonic() -> Result<SolWalletWithSeed, String> {
 pub fn generate_raw() -> SolKeypair {
     let keypair = Keypair::new();
     let address = keypair.pubkey().to_string();
-    let private_key = bs58::encode(keypair.to_bytes()).into_string();
+    // Same Zeroizing wrap as the mnemonic path so the intermediate
+    // 64-byte keypair buffer doesn't linger.
+    let kp_bytes: Zeroizing<[u8; 64]> = Zeroizing::new(keypair.to_bytes());
+    let private_key = bs58::encode(&*kp_bytes).into_string();
     SolKeypair {
         address,
         private_key,

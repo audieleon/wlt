@@ -44,24 +44,33 @@ fn transition(
         return Err(format!("Wallet '{}' is already {}.", name, new_status));
     }
 
-    // Safety: activating a previously compromised wallet is dangerous —
-    // it's a one-way flag that shouldn't be fat-fingered off. Require
-    // an explicit confirmation.
-    if current == "compromised" && new_status == "active" {
+    // Safety: activating a previously compromised OR retired wallet
+    // is dangerous — both are intentional "off" states that shouldn't
+    // be flipped back on by accident. Require an explicit confirmation.
+    if new_status == "active" && (current == "compromised" || current == "retired") {
         use std::io::{self, Write};
         println!();
-        println!(
-            "{}",
+        let warning = if current == "compromised" {
             format!(
                 "⚠ {} is marked COMPROMISED. Activating will remove that flag.",
                 name
             )
             .red()
             .bold()
-        );
+            .to_string()
+        } else {
+            format!(
+                "⚠ {} is marked RETIRED. Activating will resurrect it.",
+                name
+            )
+            .yellow()
+            .bold()
+            .to_string()
+        };
+        println!("{}", warning);
         println!(
             "{}",
-            "  Only do this if you marked it compromised by mistake.".dimmed()
+            "  Only do this if you flipped the status by mistake.".dimmed()
         );
         print!("Type the wallet name to confirm activation: ");
         io::stdout().flush().ok();

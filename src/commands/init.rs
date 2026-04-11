@@ -85,7 +85,12 @@ pub fn run(new_machine: bool) -> Result<(), String> {
         print!("Device name [{}]: ", hostname.cyan());
         io::stdout().flush().ok();
         let mut input = String::new();
-        io::stdin().read_line(&mut input).ok();
+        // Bubble I/O errors instead of swallowing them. Previously a
+        // broken stdin would silently fall through to the hostname
+        // default with no indication that the user's input was lost.
+        io::stdin()
+            .read_line(&mut input)
+            .map_err(|e| format!("Failed to read device name: {}", e))?;
         let device_name = input.trim();
         let device_name = if device_name.is_empty() {
             hostname

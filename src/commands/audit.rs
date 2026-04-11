@@ -58,23 +58,31 @@ pub fn run(verbose: bool, brief: bool) -> Result<(), String> {
         Option<String>,
         Option<String>,
         Option<String>,
-    )> = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-                row.get(5)?,
-                row.get(6)?,
-                row.get(7)?,
-                row.get(8)?,
-            ))
-        })
-        .map_err(|e| format!("Query error: {}", e))?
-        .filter_map(|r| r.ok())
-        .collect();
+    )> = {
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                ))
+            })
+            .map_err(|e| format!("Query error: {}", e))?;
+        // Bubble row deserialization errors instead of silently dropping
+        // wallets via .filter_map(|r| r.ok()). A bad row in the audit
+        // table is exactly the kind of thing audit is supposed to surface.
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| format!("Failed to read wallet row: {}", e))?);
+        }
+        out
+    };
 
     let total_wallets = wallets.len();
 
@@ -203,6 +211,10 @@ pub fn run(verbose: bool, brief: bool) -> Result<(), String> {
     // active ones. This is what prevents the "stale audit" warning
     // from firing forever once a wallet hits 90 days. Skip retired
     // and compromised wallets — they don't need to be re-audited.
+    //
+    // Bubble UPDATE failures: previously this was `.ok()`, which
+    // meant a write failure left last_audit untouched and the stale
+    // audit warning would re-fire on every subsequent run.
     let today_str = today.to_string();
     let now_str = Local::now().to_rfc3339();
     conn.execute(
@@ -210,7 +222,7 @@ pub fn run(verbose: bool, brief: bool) -> Result<(), String> {
          WHERE status NOT IN ('retired', 'compromised')",
         rusqlite::params![today_str, now_str],
     )
-    .ok();
+    .map_err(|e| format!("Failed to bump last_audit: {}", e))?;
 
     // Filter by severity
     let visible: Vec<&Finding> = findings

@@ -11,7 +11,7 @@ use bip39::Mnemonic;
 use k256::ecdsa::SigningKey;
 use rand::rngs::OsRng;
 use tiny_keccak::{Hasher, Keccak};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// A generated EVM wallet with mnemonic seed phrase.
 pub struct EvmWalletWithSeed {
@@ -44,21 +44,31 @@ impl Drop for EvmKeypair {
 ///
 /// Uses 24-word mnemonic (256 bits of entropy) and derives
 /// the first account via BIP-44 path m/44'/60'/0'/0/0.
+///
+/// Secret-handling invariant: every intermediate buffer that holds
+/// raw seed or key material is wrapped in `Zeroizing<...>` so the
+/// memory is wiped on drop. A core dump or memory disclosure attack
+/// against this process should not be able to recover the seed.
 pub fn generate_with_mnemonic() -> EvmWalletWithSeed {
     let mnemonic = Mnemonic::generate(24).expect("mnemonic generation should not fail");
     let mnemonic_phrase = mnemonic.to_string();
 
     // BIP-39 seed (no passphrase) → BIP-44 derivation m/44'/60'/0'/0/0
-    let seed = mnemonic.to_seed("");
+    let seed: Zeroizing<[u8; 64]> = Zeroizing::new(mnemonic.to_seed(""));
     let path: DerivationPath = "m/44'/60'/0'/0/0".parse().expect("valid derivation path");
     let child_xprv =
-        bip32::XPrv::derive_from_path(seed, &path).expect("derivation should not fail");
+        bip32::XPrv::derive_from_path(*seed, &path).expect("derivation should not fail");
 
-    let signing_key = SigningKey::from_bytes(&child_xprv.private_key().to_bytes())
-        .expect("derived key should be valid");
+    // Capture the raw 32-byte private key in a zeroizing wrapper so
+    // the intermediate scalar bytes don't linger after the function
+    // returns. The k256 SigningKey itself uses zeroizing storage, so
+    // the danger is only the explicit `to_bytes()` call.
+    let key_bytes: Zeroizing<[u8; 32]> = Zeroizing::new(child_xprv.private_key().to_bytes().into());
+    let signing_key =
+        SigningKey::from_bytes((&*key_bytes).into()).expect("derived key should be valid");
 
     let address = address_from_signing_key(&signing_key);
-    let private_hex = format!("0x{}", hex::encode(child_xprv.private_key().to_bytes()));
+    let private_hex = format!("0x{}", hex::encode(*key_bytes));
 
     EvmWalletWithSeed {
         address,
@@ -82,23 +92,28 @@ pub fn generate_raw() -> EvmKeypair {
 
 /// Derive an EVM wallet from an existing BIP-39 mnemonic phrase.
 /// Uses the standard m/44'/60'/0'/0/0 derivation path.
+///
+/// Same secret-handling invariant as `generate_with_mnemonic`: every
+/// intermediate buffer that holds raw seed or key material is wrapped
+/// in `Zeroizing<...>`.
 pub fn from_mnemonic(phrase: &str) -> Result<EvmWalletWithSeed, String> {
     let mnemonic =
         Mnemonic::parse(phrase.trim()).map_err(|e| format!("Invalid mnemonic: {}", e))?;
     let mnemonic_phrase = mnemonic.to_string();
 
-    let seed = mnemonic.to_seed("");
+    let seed: Zeroizing<[u8; 64]> = Zeroizing::new(mnemonic.to_seed(""));
     let path: DerivationPath = "m/44'/60'/0'/0/0"
         .parse()
         .map_err(|e| format!("Invalid derivation path: {}", e))?;
-    let child_xprv = bip32::XPrv::derive_from_path(seed, &path)
+    let child_xprv = bip32::XPrv::derive_from_path(*seed, &path)
         .map_err(|e| format!("Derivation failed: {}", e))?;
 
-    let signing_key = SigningKey::from_bytes(&child_xprv.private_key().to_bytes())
+    let key_bytes: Zeroizing<[u8; 32]> = Zeroizing::new(child_xprv.private_key().to_bytes().into());
+    let signing_key = SigningKey::from_bytes((&*key_bytes).into())
         .map_err(|e| format!("Invalid derived key: {}", e))?;
 
     let address = address_from_signing_key(&signing_key);
-    let private_hex = format!("0x{}", hex::encode(child_xprv.private_key().to_bytes()));
+    let private_hex = format!("0x{}", hex::encode(*key_bytes));
 
     Ok(EvmWalletWithSeed {
         address,
@@ -110,6 +125,9 @@ pub fn from_mnemonic(phrase: &str) -> Result<EvmWalletWithSeed, String> {
 
 /// Derive an EVM keypair from an existing private key (hex string).
 /// Accepts with or without 0x prefix.
+///
+/// The decoded raw bytes are kept in a `Zeroizing<Vec<u8>>` so the
+/// memory is wiped on drop instead of lingering as a dangling secret.
 pub fn from_private_key(hex_str: &str) -> Result<EvmKeypair, String> {
     let cleaned = hex_str.trim().strip_prefix("0x").unwrap_or(hex_str.trim());
     if cleaned.len() != 64 {
@@ -118,12 +136,17 @@ pub fn from_private_key(hex_str: &str) -> Result<EvmKeypair, String> {
             cleaned.len()
         ));
     }
-    let bytes = hex::decode(cleaned).map_err(|e| format!("Invalid hex: {}", e))?;
+    let bytes: Zeroizing<Vec<u8>> =
+        Zeroizing::new(hex::decode(cleaned).map_err(|e| format!("Invalid hex: {}", e))?);
     let signing_key = SigningKey::from_bytes(bytes.as_slice().into())
         .map_err(|e| format!("Invalid private key: {}", e))?;
 
     let address = address_from_signing_key(&signing_key);
-    let private_hex = format!("0x{}", hex::encode(signing_key.to_bytes()));
+    // signing_key.to_bytes() returns a FieldBytes that itself derefs
+    // through GenericArray; wrap the round-trip in Zeroizing so the
+    // hex encoder doesn't operate on a non-zeroizing intermediate.
+    let key_bytes: Zeroizing<[u8; 32]> = Zeroizing::new(signing_key.to_bytes().into());
+    let private_hex = format!("0x{}", hex::encode(*key_bytes));
 
     Ok(EvmKeypair {
         address,

@@ -66,7 +66,7 @@ pub fn run(
         .collect();
 
     if entries.is_empty() {
-        eprintln!("No journal entries found.");
+        println!("No journal entries found.");
         return Ok(());
     }
 
@@ -89,7 +89,7 @@ pub fn run(
     }
 
     println!();
-    eprintln!(
+    println!(
         "{} entr{}",
         entries.len(),
         if entries.len() == 1 { "y" } else { "ies" }

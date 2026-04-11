@@ -160,7 +160,19 @@ fn load_recent_activity(conn: &Connection) -> Result<Vec<ActivityRow>, String> {
 }
 
 fn print_activity(rows: &[ActivityRow], last_seen: Option<&str>) {
-    let last_seen_dt = last_seen.and_then(|s| DateTime::parse_from_rfc3339(s).ok());
+    // Warn on a malformed last_seen timestamp instead of silently
+    // treating it as None — that masks data corruption and makes
+    // every subsequent scan look like "new activity since last seen".
+    let last_seen_dt = last_seen.and_then(|s| match DateTime::parse_from_rfc3339(s) {
+        Ok(dt) => Some(dt),
+        Err(e) => {
+            eprintln!(
+                "warning: ignoring malformed last_seen_at timestamp ({}): {}",
+                s, e
+            );
+            None
+        }
+    });
 
     let mut new_count = 0;
     for r in rows {
@@ -210,11 +222,11 @@ fn print_activity(rows: &[ActivityRow], last_seen: Option<&str>) {
 
         if let Some(hash) = &r.tx_hash {
             if is_new {
-                let short_hash = if hash.len() > 12 {
-                    format!("{}…{}", &hash[..6], &hash[hash.len() - 4..])
-                } else {
-                    hash.clone()
-                };
+                // Char-aware truncation via shared util helper so a
+                // non-ASCII payload can't panic at a non-char boundary.
+                // The util helper uses "..." as the separator; prefer
+                // the unicode ellipsis here for tighter rendering.
+                let short_hash = crate::util::shorten_for_display(hash).replace("...", "…");
                 println!("       {} {}", "tx:".dimmed(), short_hash.dimmed());
             }
         }

@@ -33,6 +33,11 @@ fn export_csv(full: bool) -> Result<(), String> {
 
     let rows: Vec<Vec<String>> = stmt
         .query_map([], |row| {
+            // Optional columns are mapped to NULL_SENTINEL when the
+            // SQL value is NULL so the CSV reader can distinguish
+            // "field was never set" from "field was set to empty
+            // string". Round-trip importers should treat NULL_SENTINEL
+            // as None.
             Ok(vec![
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -43,12 +48,12 @@ fn export_csv(full: bool) -> Result<(), String> {
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
                 row.get::<_, String>(8)?,
-                row.get::<_, Option<String>>(9)?.unwrap_or_default(),
-                row.get::<_, Option<String>>(10)?.unwrap_or_default(),
-                row.get::<_, Option<String>>(11)?.unwrap_or_default(),
+                opt_to_csv(row.get::<_, Option<String>>(9)?),
+                opt_to_csv(row.get::<_, Option<String>>(10)?),
+                opt_to_csv(row.get::<_, Option<String>>(11)?),
                 row.get::<_, String>(12)?,
                 row.get::<_, String>(13)?,
-                row.get::<_, Option<String>>(14)?.unwrap_or_default(),
+                opt_to_csv(row.get::<_, Option<String>>(14)?),
             ])
         })
         .map_err(|e| format!("Query error: {}", e))?
@@ -95,10 +100,29 @@ fn export_csv(full: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// CSV-escape a single field. Wraps in double quotes if it contains a
-/// comma, double quote, or newline; doubles any internal quotes.
+/// Sentinel string used in CSV exports for SQL NULL columns. We pick
+/// a string that's unlikely to appear as a real user value so an
+/// importer can distinguish "never set" from "explicitly empty".
+const NULL_SENTINEL: &str = "\\N";
+
+/// Convert an Option<String> to a CSV cell that distinguishes None
+/// from Some("") so the export round-trip preserves null vs empty.
+fn opt_to_csv(v: Option<String>) -> String {
+    match v {
+        Some(s) => s,
+        None => NULL_SENTINEL.to_string(),
+    }
+}
+
+/// CSV-escape a single field per RFC 4180. Wraps in double quotes if
+/// it contains a comma, double quote, line feed, or carriage return;
+/// doubles any internal quotes.
 fn csv_escape(field: &str) -> String {
-    if field.contains(',') || field.contains('"') || field.contains('\n') {
+    if field.contains(',')
+        || field.contains('"')
+        || field.contains('\n')
+        || field.contains('\r')
+    {
         format!("\"{}\"", field.replace('"', "\"\""))
     } else {
         field.to_string()
