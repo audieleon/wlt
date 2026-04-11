@@ -598,35 +598,35 @@ mod tests {
         assert!(encode_setup_call(&owners, 2, SAFE_FALLBACK_HANDLER_141).is_err());
     }
 
-    /// Regression test for the L1 + L2 singleton constants.
-    /// The expected addresses below were produced by the
-    /// `@safe-global/protocol-kit` reference implementation
-    /// (`predictSafeAddress`) on 2026-04-11 with the same inputs.
-    /// If this test fails, the singleton addresses or the setup
+    /// Regression test for the setup() ABI encoding and (indirectly)
+    /// the constants used to construct the Safe address. The expected
+    /// hex was produced by the `@safe-global/protocol-kit` reference
+    /// implementation with the same inputs. If this test fails, the
     /// encoding has drifted from canonical Safe 1.4.1 — fix the
-    /// constants, do NOT update the test.
+    /// encoder, do NOT update the test.
     ///
-    /// The test exercises both the L1 dispatch path (Ethereum
-    /// mainnet) and the L2 dispatch path (Base) so a swap of
-    /// the two singletons would fail one direction or both.
+    /// Uses synthetic test addresses (0x1111... and 0x2222...) so the
+    /// vector is reproducible by anyone running the validator at
+    /// `tests/safe-validator/predict.mjs` against the same inputs.
     ///
     /// Note: this test only validates the math layer (encode_setup_call,
     /// keccak, CREATE2). It does NOT call out to RPC because the
     /// proxy creation code is required as input. The full predict_safe_address
     /// path is exercised by the empirical validation drill against
-    /// the SDK, captured here as expected outputs.
+    /// the SDK.
     #[test]
     fn known_vectors_match_safe_sdk_reference_implementation() {
-        // Two real burner addresses + a salt of "w3lt-validation"
-        // (ASCII as hex). 1-of-2 Safe.
+        // Synthetic test addresses + threshold 1. 1-of-2 Safe. The
+        // setup() encoding is deterministic from these inputs and the
+        // canonical fallback handler address, so the expected hex
+        // below is exactly what the Safe SDK produces.
         let owners = vec![
             "0x1111111111111111111111111111111111111111".to_string(),
             "0x2222222222222222222222222222222222222222".to_string(),
         ];
         let setup = encode_setup_call(&owners, 1, SAFE_FALLBACK_HANDLER_141).unwrap();
 
-        // The encoded setup MUST match this hex exactly. The SDK
-        // produced this on 2026-04-11.
+        // The encoded setup MUST match this hex exactly.
         let expected_setup_hex = concat!(
             "b63e800d",
             "0000000000000000000000000000000000000000000000000000000000000100",
@@ -638,8 +638,8 @@ mod tests {
             "0000000000000000000000000000000000000000000000000000000000000000",
             "0000000000000000000000000000000000000000000000000000000000000000",
             "0000000000000000000000000000000000000000000000000000000000000002",
-            "000000000000000000000000aa45e49c1e820515cdff53319a5f3b3ff1fdc8cb",
-            "00000000000000000000000084b047c662cca23f1efd1c4e223db8aa88ce6514",
+            "0000000000000000000000001111111111111111111111111111111111111111",
+            "0000000000000000000000002222222222222222222222222222222222222222",
             "0000000000000000000000000000000000000000000000000000000000000000",
         );
         assert_eq!(

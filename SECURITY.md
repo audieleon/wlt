@@ -61,7 +61,8 @@ trust boundary is:
 
 **Do not file public issues for security bugs.**
 
-Email `[redacted]` with:
+Use [GitHub Security Advisories](https://github.com/audieleon/wlt/security/advisories/new)
+to report privately. Include:
 
 1. A description of the vulnerability and its impact
 2. Steps to reproduce, ideally with a minimal example
@@ -82,4 +83,6 @@ to public disclosure, shorter for actively exploited issues.
 
 ## Security contact
 
-`[redacted]` — PGP key on request.
+Use [GitHub Security Advisories](https://github.com/audieleon/wlt/security/advisories/new)
+for private disclosure. Public security questions (no exploit details)
+are welcome on the issue tracker.

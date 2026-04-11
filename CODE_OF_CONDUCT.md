@@ -28,7 +28,9 @@ repository.
 
 There is no formal enforcement committee — this is a small project run
 by one person. If you have concerns about another contributor's
-behavior, email `[redacted]`.
+behavior, [open a private security advisory](https://github.com/audieleon/wlt/security/advisories/new)
+or contact the maintainer via the issue tracker. GitHub's private
+reporting is the recommended channel for anything sensitive.
 
 ## Attribution
 

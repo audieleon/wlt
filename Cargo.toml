@@ -2,7 +2,7 @@
 name = "wlt"
 version = "0.1.0"
 edition = "2021"
-authors = ["Audie Sheridan <[redacted]>"]
+authors = ["Audie Sheridan"]
 license = "MIT"
 description = "Personal wallet management CLI — create, track, and audit crypto wallets across EVM, Solana, and Bitcoin, with Bitwarden as the durable encrypted store"
 readme = "README.md"

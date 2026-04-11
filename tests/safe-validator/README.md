@@ -39,7 +39,7 @@ node predict.mjs \
   --signers 0x1111111111111111111111111111111111111111,0x2222222222222222222222222222222222222222 \
   --threshold 1 \
   --chain base \
-  --salt-nonce 0x77336c742d76616c69646174696f6e \
+  --salt-nonce 0x1 \
   --safe-version 1.4.1
 ```
 
@@ -50,8 +50,11 @@ wlt safe predict \
   --signers warm-1,phone-1 \
   --threshold 1 \
   --chain base \
-  --salt-nonce 0x77336c742d76616c69646174696f6e
+  --salt-nonce 0x1
 ```
+
+(Substitute `warm-1,phone-1` for whatever local wallet names map
+to those signer addresses in your own wallets table.)
 
 The two addresses **must match**. If they don't, the
 constants in `src/chain/safe.rs` have drifted from canonical.
