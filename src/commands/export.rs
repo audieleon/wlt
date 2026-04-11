@@ -118,11 +118,7 @@ fn opt_to_csv(v: Option<String>) -> String {
 /// it contains a comma, double quote, line feed, or carriage return;
 /// doubles any internal quotes.
 fn csv_escape(field: &str) -> String {
-    if field.contains(',')
-        || field.contains('"')
-        || field.contains('\n')
-        || field.contains('\r')
-    {
+    if field.contains(',') || field.contains('"') || field.contains('\n') || field.contains('\r') {
         format!("\"{}\"", field.replace('"', "\"\""))
     } else {
         field.to_string()

@@ -73,8 +73,7 @@ pub fn run() -> Result<(), String> {
     let conn = crate::util::db()?;
     let local_wallets = load_local_wallets(&conn)?;
     let local_contacts = load_local_contacts(&conn)?;
-    let local_keystore: HashMap<String, (String, Option<String>)> =
-        load_local_key_storage(&conn)?;
+    let local_keystore: HashMap<String, (String, Option<String>)> = load_local_key_storage(&conn)?;
 
     println!("Local cache:");
     println!("  {} wallets", local_wallets.len());
@@ -82,7 +81,9 @@ pub fn run() -> Result<(), String> {
     println!();
 
     // Fetch from Bitwarden (same code path as pull, in-memory only)
-    bw::sync_vault(&session).map_err(crate::util::map_bw_session_error).ok();
+    bw::sync_vault(&session)
+        .map_err(crate::util::map_bw_session_error)
+        .ok();
     let folders = bw::list_folders(&session, "Wallets/")
         .map_err(crate::util::map_bw_session_error)
         .unwrap_or_default();
@@ -100,8 +101,8 @@ pub fn run() -> Result<(), String> {
             .map(|s| s.to_lowercase())
             .unwrap_or_else(|| "personal".to_string());
 
-        let items = bw::list_items(&session, &folder.id)
-            .map_err(crate::util::map_bw_session_error)?;
+        let items =
+            bw::list_items(&session, &folder.id).map_err(crate::util::map_bw_session_error)?;
 
         if owner == "contacts" {
             for item in items {
@@ -222,8 +223,7 @@ pub fn run() -> Result<(), String> {
     }
 
     // Contact diff
-    let local_contact_names: HashSet<&str> =
-        local_contacts.keys().map(|s| s.as_str()).collect();
+    let local_contact_names: HashSet<&str> = local_contacts.keys().map(|s| s.as_str()).collect();
     let bw_contact_names: HashSet<&str> = bw_contacts.keys().map(|s| s.as_str()).collect();
     let contacts_local_only: Vec<&str> = local_contact_names
         .difference(&bw_contact_names)
@@ -253,7 +253,9 @@ pub fn run() -> Result<(), String> {
     if !bw_only.is_empty() {
         println!(
             "{}",
-            "Wallets in Bitwarden but missing from local cache:".yellow().bold()
+            "Wallets in Bitwarden but missing from local cache:"
+                .yellow()
+                .bold()
         );
         println!(
             "{}",
@@ -313,7 +315,10 @@ pub fn run() -> Result<(), String> {
     }
 
     if !contacts_bw_only.is_empty() {
-        println!("{}", "Contacts in Bitwarden but missing locally:".yellow().bold());
+        println!(
+            "{}",
+            "Contacts in Bitwarden but missing locally:".yellow().bold()
+        );
         for name in &contacts_bw_only {
             println!("  {} {}", "↓".yellow(), name);
             findings += 1;
@@ -500,8 +505,7 @@ fn describe_diff(local: &WalletSnapshot, remote: &WalletSnapshot) -> String {
     if local.links != remote.links {
         // Diff at the link level so the user sees which specific
         // labels are out of sync, not just "links differ".
-        let local_set: std::collections::BTreeSet<&(String, String)> =
-            local.links.iter().collect();
+        let local_set: std::collections::BTreeSet<&(String, String)> = local.links.iter().collect();
         let remote_set: std::collections::BTreeSet<&(String, String)> =
             remote.links.iter().collect();
         let local_only: Vec<_> = local_set.difference(&remote_set).collect();

@@ -182,7 +182,10 @@ pub fn run(name: &str) -> Result<(), String> {
                 if let Some(ref mut m) = mnemonic {
                     m.zeroize();
                 }
-                return Err(format!("Failed to push replacement key to Bitwarden: {}", e));
+                return Err(format!(
+                    "Failed to push replacement key to Bitwarden: {}",
+                    e
+                ));
             }
         }
     } else {

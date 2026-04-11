@@ -81,12 +81,11 @@ pub fn run(old: &str, new: &str) -> Result<(), String> {
         }
 
         // Fetch the current BW item, mutate the name, push back.
-        let mut item =
-            bw::get_item(&session, id).map_err(crate::util::map_bw_session_error)?;
+        let mut item = bw::get_item(&session, id).map_err(crate::util::map_bw_session_error)?;
         item.name = new.to_string();
 
-        new_bw_revision_date = bw::update_item(&session, id, &item)
-            .map_err(crate::util::map_bw_session_error)?;
+        new_bw_revision_date =
+            bw::update_item(&session, id, &item).map_err(crate::util::map_bw_session_error)?;
 
         bw::sync_vault(&session).ok();
         println!(
@@ -414,8 +413,12 @@ mod tests {
         insert_wallet_with_children(&conn, "x");
         rename_local(&conn, "x", "y", Some("2026-04-10T12:00:00Z")).unwrap();
 
-        let (updated_at, last_pushed_at, bw_revision_date): (String, Option<String>, Option<String>) =
-            conn.query_row(
+        let (updated_at, last_pushed_at, bw_revision_date): (
+            String,
+            Option<String>,
+            Option<String>,
+        ) = conn
+            .query_row(
                 "SELECT updated_at, last_pushed_at, bw_revision_date FROM wallets WHERE name = 'y'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),

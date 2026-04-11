@@ -56,8 +56,7 @@ pub fn eth_block_number(rpc_url: &str) -> Result<u64, String> {
 /// `from_str_radix` "number too large to fit in target type" output.
 fn parse_hex_u64(hex: &str) -> Result<u64, String> {
     let stripped = hex.strip_prefix("0x").unwrap_or(hex);
-    u64::from_str_radix(stripped, 16)
-        .map_err(|e| format!("hex parse failed: {}", e))
+    u64::from_str_radix(stripped, 16).map_err(|e| format!("hex parse failed: {}", e))
 }
 
 /// One asset transfer record returned by alchemy_getAssetTransfers.

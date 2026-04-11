@@ -186,9 +186,13 @@ pub fn run(
         seed_ref: None,
         env_var: None,
         accept_risk: None,
-        safe_version: safe_version_arg
-            .clone()
-            .or_else(|| if is_multisig { Some("1.4.1".to_string()) } else { None }),
+        safe_version: safe_version_arg.clone().or_else(|| {
+            if is_multisig {
+                Some("1.4.1".to_string())
+            } else {
+                None
+            }
+        }),
         safe_salt_nonce: salt_nonce_arg.clone(),
         purpose: None,
         links: Vec::new(),

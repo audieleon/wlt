@@ -137,11 +137,9 @@ pub fn import() -> Result<(), String> {
                 if let Some(ref mut m) = mnemonic {
                     m.zeroize();
                 }
-                return Err(
-                    "Storing the key in Bitwarden requires an unlocked vault. \
+                return Err("Storing the key in Bitwarden requires an unlocked vault. \
                      Run: export BW_SESSION=$(bw unlock --raw) and try again."
-                        .to_string(),
-                );
+                    .to_string());
             }
             KeyStorage::Bitwarden
         }
@@ -415,11 +413,9 @@ pub fn store(name: &str) -> Result<(), String> {
         .map(|s| s.is_empty())
         .unwrap_or(true)
     {
-        return Err(
-            "Storing a key in Bitwarden requires an unlocked vault. \
+        return Err("Storing a key in Bitwarden requires an unlocked vault. \
              Run: export BW_SESSION=$(bw unlock --raw) and try again."
-                .to_string(),
-        );
+            .to_string());
     }
 
     println!(
@@ -518,14 +514,8 @@ fn load_wallet_for_store(
             Ok(Wallet {
                 name: row.get(0)?,
                 tier: row.get::<_, String>(1)?.parse().unwrap_or(Tier::Hot),
-                wallet_type: row
-                    .get::<_, String>(2)?
-                    .parse()
-                    .unwrap_or(WalletType::Eoa),
-                chain_family: row
-                    .get::<_, String>(3)?
-                    .parse()
-                    .unwrap_or(ChainFamily::Evm),
+                wallet_type: row.get::<_, String>(2)?.parse().unwrap_or(WalletType::Eoa),
+                chain_family: row.get::<_, String>(3)?.parse().unwrap_or(ChainFamily::Evm),
                 chains_deployed: Vec::new(),
                 chains_planned: Vec::new(),
                 address: row.get(4)?,

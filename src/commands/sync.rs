@@ -469,8 +469,8 @@ fn push_to_bitwarden(session: &str, force: bool) -> Result<(), String> {
                 updated += 1;
             }
             _ => {
-                let (new_id, new_rev) = bw::create_item(session, &item)
-                    .map_err(crate::util::map_bw_session_error)?;
+                let (new_id, new_rev) =
+                    bw::create_item(session, &item).map_err(crate::util::map_bw_session_error)?;
                 conn.execute(
                     "UPDATE wallets
                         SET bw_item_id = ?1,
@@ -548,7 +548,11 @@ fn push_to_bitwarden(session: &str, force: bool) -> Result<(), String> {
         println!(
             "  {} contact{} ({} new, {} updated)",
             contacts_new + contacts_updated,
-            if contacts_new + contacts_updated == 1 { "" } else { "s" },
+            if contacts_new + contacts_updated == 1 {
+                ""
+            } else {
+                "s"
+            },
             contacts_new,
             contacts_updated
         );
@@ -671,8 +675,8 @@ fn push_contacts(
                 updated_count += 1;
             }
             _ => {
-                let (new_id, new_rev) = bw::create_item(session, &item)
-                    .map_err(crate::util::map_bw_session_error)?;
+                let (new_id, new_rev) =
+                    bw::create_item(session, &item).map_err(crate::util::map_bw_session_error)?;
                 conn.execute(
                     "UPDATE contacts SET bw_item_id = ?1, bw_revision_date = ?2 WHERE name = ?3",
                     rusqlite::params![new_id, new_rev, name],
@@ -775,9 +779,7 @@ pub fn push_wallet_with_key(
             .to_string()
     })?;
     if session.is_empty() {
-        return Err(
-            "BW_SESSION is empty. Run: export BW_SESSION=$(bw unlock --raw)".to_string(),
-        );
+        return Err("BW_SESSION is empty. Run: export BW_SESSION=$(bw unlock --raw)".to_string());
     }
     if bw::get_status() != bw::BwStatus::Unlocked {
         return Err(crate::util::session_expired_msg());
@@ -789,7 +791,9 @@ pub fn push_wallet_with_key(
         bw::list_folders(&session, "Wallets/").map_err(crate::util::map_bw_session_error)?;
     let folder_id = match existing_folders.iter().find(|f| f.name == folder_name) {
         Some(f) => f.id.clone(),
-        None => bw::create_folder(&session, &folder_name).map_err(crate::util::map_bw_session_error)?,
+        None => {
+            bw::create_folder(&session, &folder_name).map_err(crate::util::map_bw_session_error)?
+        }
     };
 
     // Defensive: check if an item with this name already exists in the
@@ -820,8 +824,8 @@ pub fn push_wallet_with_key(
                     new_id
                 }
             } else {
-                let (new_id, _rev) = bw::create_item(&session, &item)
-                    .map_err(crate::util::map_bw_session_error)?;
+                let (new_id, _rev) =
+                    bw::create_item(&session, &item).map_err(crate::util::map_bw_session_error)?;
                 new_id
             }
         }

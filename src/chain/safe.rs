@@ -349,8 +349,7 @@ fn decode_eth_call_bytes(hex_result: &str) -> Result<Vec<u8>, String> {
         ));
     }
     let len_hex = &stripped[64..128];
-    let len = usize::from_str_radix(len_hex, 16)
-        .map_err(|e| format!("bad bytes length: {}", e))?;
+    let len = usize::from_str_radix(len_hex, 16).map_err(|e| format!("bad bytes length: {}", e))?;
     if len > 100_000 {
         return Err(format!("bytes length {} exceeds sanity cap", len));
     }

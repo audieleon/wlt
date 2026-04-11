@@ -315,13 +315,7 @@ fn scan_one(
 
                 let unchanged = prior_hash.as_deref() == Some(latest.signature.as_str());
                 if unchanged && !deep {
-                    upsert_activity_minimal(
-                        &tx,
-                        &wallet.name,
-                        chain.id,
-                        sigs.len() as u64,
-                        &now,
-                    )?;
+                    upsert_activity_minimal(&tx, &wallet.name, chain.id, sigs.len() as u64, &now)?;
                     ScanResult::Existing {
                         nonce: sigs.len() as u64,
                     }

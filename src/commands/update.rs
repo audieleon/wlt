@@ -137,10 +137,7 @@ pub fn run(
         };
         sets.push(format!("purpose = ?{}", params.len() + 1));
         params.push(Box::new(stored.clone()));
-        changes.push((
-            "purpose",
-            stored.unwrap_or_else(|| "(cleared)".to_string()),
-        ));
+        changes.push(("purpose", stored.unwrap_or_else(|| "(cleared)".to_string())));
     }
     if let Some(ref c) = chains {
         // Validate every chain against the registry so we never store

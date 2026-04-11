@@ -1,0 +1,34 @@
+# Dependabot configuration — opens PRs when dependencies have updates.
+# Vulnerability alerts (separate from version updates) are enabled at
+# the repo level; this file just turns on the proactive update PRs so
+# the lockfile and Action versions don't drift over time.
+#
+# https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+
+version: 2
+updates:
+  # Rust crate updates against Cargo.lock
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps"
+    labels:
+      - "dependencies"
+      - "rust"
+
+  # GitHub Actions used by the CI workflow (e.g. checkout, rust-toolchain)
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "ci"
+    labels:
+      - "dependencies"
+      - "github-actions"

@@ -35,7 +35,7 @@ use clap::{Parser, Subcommand};
                   Health check:        wlt audit\n\
                   Emergency runbook:   wlt emergency\n\n\
                   See `wlt <command> --help` for any specific command.",
-    version,
+    version
 )]
 struct Cli {
     #[command(subcommand)]
@@ -613,9 +613,9 @@ fn main() {
                 software,
                 purpose,
             } => {
-                if let Err(e) = commands::ls::run(
-                    tier, owner, chain, device, tag, status, software, purpose,
-                ) {
+                if let Err(e) =
+                    commands::ls::run(tier, owner, chain, device, tag, status, software, purpose)
+                {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }
@@ -729,7 +729,9 @@ fn main() {
                         salt_nonce,
                         chain,
                         safe_version,
-                    } => commands::safe::predict(signers, threshold, salt_nonce, chain, safe_version),
+                    } => {
+                        commands::safe::predict(signers, threshold, salt_nonce, chain, safe_version)
+                    }
                     SafeAction::Verify { name } => commands::safe::verify(&name),
                 };
                 if let Err(e) = result {

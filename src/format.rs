@@ -146,8 +146,7 @@ pub fn to_bitwarden_notes(wallet: &Wallet) -> String {
             let mut parts = vec![s.address.clone(), s.device.clone(), s.software.clone()];
             // To preserve positional alignment when only derivation_path is set,
             // emit an empty browser_profile slot.
-            let needs_browser_slot =
-                s.browser_profile.is_some() || s.derivation_path.is_some();
+            let needs_browser_slot = s.browser_profile.is_some() || s.derivation_path.is_some();
             if needs_browser_slot {
                 parts.push(s.browser_profile.clone().unwrap_or_default());
             }
@@ -455,8 +454,7 @@ fn parse_link(line: &str) -> Option<crate::model::Link> {
             //   - the trailing segment parses as a date.
             // If either fails, treat the whole rest as the URL.
             let parsed_date = NaiveDate::parse_from_str(trailing, "%Y-%m-%d").ok();
-            let leading_is_url =
-                leading.starts_with("http://") || leading.starts_with("https://");
+            let leading_is_url = leading.starts_with("http://") || leading.starts_with("https://");
             if let (Some(date), true) = (parsed_date, leading_is_url) {
                 (leading.to_string(), date)
             } else {
@@ -1427,8 +1425,7 @@ mod tests {
 
         assert_eq!(parsed.links.len(), 1);
         assert_eq!(
-            parsed.links[0].url,
-            "https://example.com/x?a=1|b=2|c=3",
+            parsed.links[0].url, "https://example.com/x?a=1|b=2|c=3",
             "URL with pipes must round-trip without truncation"
         );
         assert_eq!(
@@ -1456,8 +1453,8 @@ mod tests {
         // a date, parse_link falls back to treating the whole rest as
         // the URL with today's date. This handles edge cases where the
         // user manually edits BW notes and writes weird suffixes.
-        let parsed = parse_link("dashboard = https://example.com/x | not-a-date")
-            .expect("should parse");
+        let parsed =
+            parse_link("dashboard = https://example.com/x | not-a-date").expect("should parse");
         assert_eq!(parsed.label, "dashboard");
         // The whole rest is preserved as the URL since "not-a-date"
         // didn't parse and the prefix check held the leading segment.

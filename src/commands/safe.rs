@@ -86,12 +86,15 @@ pub fn predict(
         println!("    {} {}", addr.cyan(), label.dimmed());
     }
     println!();
-    println!("  {} {}", "predicted →".green().bold(), predicted.green().bold());
+    println!(
+        "  {} {}",
+        "predicted →".green().bold(),
+        predicted.green().bold()
+    );
     println!();
     println!(
         "{}",
-        "Same address on every EVM chain that has Safe 1.4.1 deployed."
-            .dimmed()
+        "Same address on every EVM chain that has Safe 1.4.1 deployed.".dimmed()
     );
     println!(
         "{}",
@@ -110,27 +113,18 @@ pub fn predict(
         "the @safe-global/protocol-kit reference implementation.".dimmed()
     );
     println!();
-    println!(
-        "{}",
-        "After deployment, register with:".dimmed()
-    );
+    println!("{}", "After deployment, register with:".dimmed());
     let signer_names: Vec<&str> = owners.iter().map(|(l, _)| l.as_str()).collect();
     println!(
         "  wlt register safe <name> --address {} \\",
         predicted.cyan()
     );
-    println!(
-        "      --tier vault --chains {} \\",
-        chain
-    );
+    println!("      --tier vault --chains {} \\", chain);
     println!(
         "      --safe-version {} --salt-nonce {} \\",
         version, salt_nonce_hex
     );
-    println!(
-        "      --signers {}",
-        signer_names.join(",")
-    );
+    println!("      --signers {}", signer_names.join(","));
 
     Ok(())
 }
@@ -227,9 +221,8 @@ pub fn verify(name: &str) -> Result<(), String> {
             name
         )
     })?;
-    let threshold_str = threshold_str.ok_or_else(|| {
-        format!("'{}' has no threshold recorded.", name)
-    })?;
+    let threshold_str =
+        threshold_str.ok_or_else(|| format!("'{}' has no threshold recorded.", name))?;
     let threshold = parse_threshold(&threshold_str)?;
 
     // The chain comes from chains_deployed (first entry). Multisigs
@@ -252,9 +245,7 @@ pub fn verify(name: &str) -> Result<(), String> {
     // Load the signer addresses from the signers table, in the order
     // they were added (by the autoincrement id).
     let mut stmt = conn
-        .prepare(
-            "SELECT address FROM signers WHERE wallet_name = ?1 ORDER BY id",
-        )
+        .prepare("SELECT address FROM signers WHERE wallet_name = ?1 ORDER BY id")
         .map_err(|e| format!("Query error: {}", e))?;
     let owners: Vec<String> = stmt
         .query_map([name], |row| row.get::<_, String>(0))
@@ -301,10 +292,7 @@ pub fn verify(name: &str) -> Result<(), String> {
     println!();
 
     if address.to_lowercase() == predicted.to_lowercase() {
-        println!(
-            "{} recipe matches deployed address",
-            "✓".green().bold()
-        );
+        println!("{} recipe matches deployed address", "✓".green().bold());
         Ok(())
     } else {
         Err(format!(
@@ -436,10 +424,7 @@ mod tests {
         let result = resolve_signers(&conn, "warm-1,phone-1").unwrap();
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].0, "warm-1");
-        assert_eq!(
-            result[0].1,
-            "0x1111111111111111111111111111111111111111"
-        );
+        assert_eq!(result[0].1, "0x1111111111111111111111111111111111111111");
         assert_eq!(result[1].0, "phone-1");
     }
 
@@ -477,11 +462,7 @@ mod tests {
     fn resolve_signers_rejects_malformed_address() {
         let conn = setup_resolver_db();
         assert!(resolve_signers(&conn, "0xtoo-short").is_err());
-        assert!(resolve_signers(
-            &conn,
-            "0xZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"
-        )
-        .is_err());
+        assert!(resolve_signers(&conn, "0xZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ").is_err());
     }
 
     #[test]

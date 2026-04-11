@@ -271,12 +271,10 @@ impl WriteLock {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     attempts += 1;
                     if attempts >= 100 {
-                        return Err(
-                            "Another wlt process is currently writing to Bitwarden. \
+                        return Err("Another wlt process is currently writing to Bitwarden. \
                              Wait for it to finish and retry, or run `pgrep wlt` to \
                              investigate a hung process."
-                                .to_string(),
-                        );
+                            .to_string());
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }

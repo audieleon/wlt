@@ -123,11 +123,7 @@ pub fn remove(wallet: &str, identity_type: &str) -> Result<(), String> {
     tx.execute(
         "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
          VALUES (?1, ?2, ?3, NULL, NULL)",
-        rusqlite::params![
-            wallet,
-            today,
-            format!("Identity {} removed", identity_type)
-        ],
+        rusqlite::params![wallet, today, format!("Identity {} removed", identity_type)],
     )
     .map_err(|e| format!("Failed to journal identity removal: {}", e))?;
 

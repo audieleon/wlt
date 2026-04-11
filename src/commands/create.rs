@@ -200,11 +200,9 @@ pub fn run(
                     if let Some(ref mut m) = mnemonic {
                         m.zeroize();
                     }
-                    return Err(
-                        "Storing the key in Bitwarden requires an unlocked vault. \
+                    return Err("Storing the key in Bitwarden requires an unlocked vault. \
                          Run: export BW_SESSION=$(bw unlock --raw) and try again."
-                            .to_string(),
-                    );
+                        .to_string());
                 }
                 KeyStorage::Bitwarden
             }
@@ -297,7 +295,12 @@ pub fn run(
     // Save to local DB. If this fails AFTER a successful BW push, the
     // key is safe in BW — print a recovery hint and surface the error.
     let bw_pushed = bw_ids.is_some();
-    if let Err(e) = save_wallet_to_db(&wallet, software.as_deref(), device.as_deref(), bw_ids.as_ref()) {
+    if let Err(e) = save_wallet_to_db(
+        &wallet,
+        software.as_deref(),
+        device.as_deref(),
+        bw_ids.as_ref(),
+    ) {
         if let Some((id, _)) = &bw_ids {
             eprintln!(
                 "warning: Bitwarden item written but local INSERT failed: {}\n\

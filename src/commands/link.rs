@@ -97,11 +97,7 @@ pub fn add(wallet: &str, label: &str, url: &str) -> Result<(), String> {
     tx.execute(
         "INSERT INTO journal (wallet_name, date, text, tx_hash, tx_chain)
          VALUES (?1, ?2, ?3, NULL, NULL)",
-        rusqlite::params![
-            wallet,
-            today,
-            format!("Link {} {}: {}", action, label, url)
-        ],
+        rusqlite::params![wallet, today, format!("Link {} {}: {}", action, label, url)],
     )
     .map_err(|e| format!("Failed to journal link change: {}", e))?;
 
@@ -202,11 +198,7 @@ pub fn list(wallet: &str) -> Result<(), String> {
         println!();
         println!(
             "{}",
-            format!(
-                "Add one with: wlt link add {} <label> <url>",
-                wallet
-            )
-            .dimmed()
+            format!("Add one with: wlt link add {} <label> <url>", wallet).dimmed()
         );
         return Ok(());
     }
@@ -234,10 +226,7 @@ fn validate_label(label: &str) -> Result<(), String> {
         return Err("link label cannot be empty".to_string());
     }
     if label.len() > MAX_LABEL_LEN {
-        return Err(format!(
-            "link label exceeds {} characters",
-            MAX_LABEL_LEN
-        ));
+        return Err(format!("link label exceeds {} characters", MAX_LABEL_LEN));
     }
     if !label
         .chars()

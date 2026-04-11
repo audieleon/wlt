@@ -332,4 +332,3 @@ pub fn show(multisig: &str) -> Result<(), String> {
     println!();
     Ok(())
 }
-

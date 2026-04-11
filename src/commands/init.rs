@@ -155,12 +155,8 @@ pub fn run(new_machine: bool) -> Result<(), String> {
         println!("Pulling existing wallet data from Bitwarden...");
         println!();
         crate::commands::sync::run(
-            /* pull  */ true,
-            /* push  */ false,
-            /* delete*/ false,
-            /* dry   */ false,
-            /* unlock*/ false,
-            /* backup*/ false,
+            /* pull  */ true, /* push  */ false, /* delete*/ false,
+            /* dry   */ false, /* unlock*/ false, /* backup*/ false,
             /* force */ true,
         )?;
     }
