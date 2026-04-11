@@ -111,11 +111,14 @@ pub fn run(name: &str) -> Result<(), String> {
         }
         (KeyStorage::Bitwarden, None)
     } else {
+        // Non-burner replacements always go through generate_with_mnemonic
+        // so a mnemonic is always present; pass has_seed=true to enable
+        // the Physical option.
         if let Some(ref m) = mnemonic {
             prompt::display_mnemonic_once(m);
         }
         prompt::display_key_once(&private_key);
-        let disposition = prompt::ask_key_disposition();
+        let disposition = prompt::ask_key_disposition(mnemonic.is_some());
         let storage = match disposition {
             prompt::KeyDisposition::Software => KeyStorage::Software,
             prompt::KeyDisposition::Physical => KeyStorage::SeedOnly,

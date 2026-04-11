@@ -161,35 +161,54 @@ pub fn display_key_once(key: &str) {
     println!();
 }
 
-/// Ask where the user wants the key to live. The three options are
-/// orthogonal to wallet tier — any combination is valid:
+/// Ask where the user wants the key to live.
+///
+/// `has_seed` controls whether the "seed phrase only" option is shown.
+/// When the wallet was imported from a raw private key (no mnemonic
+/// available), Physical doesn't make sense — there's no seed to write
+/// down — so we hide it entirely instead of silently falling back to
+/// Software, which would mislead users who deliberately picked
+/// "seed phrase only" thinking they'd get a paper-only setup.
+///
+/// The three options are orthogonal to wallet tier — any combination
+/// is valid:
 ///
 ///   - Software: live wallet app holds the key (MetaMask/Phantom/etc).
 ///     Common for day-to-day hot wallets where you also have the seed
 ///     phrase as backup.
-///   - Physical: only the seed phrase exists, on paper or metal. Common
-///     for cold/vault wallets where you want zero digital exposure.
+///   - Physical (only shown when `has_seed = true`): only the seed
+///     phrase exists, on paper or metal. Common for cold/vault wallets
+///     where you want zero digital exposure.
 ///   - Bitwarden: encrypted backup of the raw key in your BW vault.
 ///     Appropriate when you have ONLY the private key (no seed phrase)
 ///     and need a recoverable backup. Works for hot, warm, AND burner
 ///     wallets — not a burner-only feature despite earlier labeling.
-pub fn ask_key_disposition() -> KeyDisposition {
-    let choice = ask_choice(
-        "Where should the key live?",
-        &[
-            "wallet software (MetaMask, Phantom, etc.)",
-            "seed phrase only (paper / metal plate)",
-            "Bitwarden (encrypted backup of the raw key)",
-        ],
-        Some(0),
-    );
+pub fn ask_key_disposition(has_seed: bool) -> KeyDisposition {
+    let options = key_disposition_options(has_seed);
+    let choice = ask_choice("Where should the key live?", &options, Some(0));
 
     match choice.as_str() {
         "wallet software (MetaMask, Phantom, etc.)" => KeyDisposition::Software,
         "seed phrase only (paper / metal plate)" => KeyDisposition::Physical,
         "Bitwarden (encrypted backup of the raw key)" => KeyDisposition::Bitwarden,
+        // Fallback to Software for any unrecognized input. This is
+        // safe because the only case where the user would type
+        // something unrecognized is a typo, in which case Software
+        // is the most conservative default.
         _ => KeyDisposition::Software,
     }
+}
+
+// Build the options list shown by `ask_key_disposition`. Extracted
+// as a separate function so the option-list logic is unit-testable
+// without going through stdin.
+fn key_disposition_options(has_seed: bool) -> Vec<&'static str> {
+    let mut options: Vec<&str> = vec!["wallet software (MetaMask, Phantom, etc.)"];
+    if has_seed {
+        options.push("seed phrase only (paper / metal plate)");
+    }
+    options.push("Bitwarden (encrypted backup of the raw key)");
+    options
 }
 
 pub enum KeyDisposition {
@@ -205,4 +224,49 @@ pub enum KeyDisposition {
     /// recoverable backup. Tier-independent — works for hot,
     /// warm, vault, and burner wallets.
     Bitwarden,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_disposition_options_with_seed_offers_all_three() {
+        let opts = key_disposition_options(true);
+        assert_eq!(opts.len(), 3);
+        assert_eq!(opts[0], "wallet software (MetaMask, Phantom, etc.)");
+        assert_eq!(opts[1], "seed phrase only (paper / metal plate)");
+        assert_eq!(opts[2], "Bitwarden (encrypted backup of the raw key)");
+    }
+
+    #[test]
+    fn key_disposition_options_without_seed_hides_physical() {
+        // The "seed phrase only" option must NOT appear when there's
+        // no seed available — otherwise the user could pick it and
+        // get a silent fallback to Software, which would lie about
+        // where the key actually lives.
+        let opts = key_disposition_options(false);
+        assert_eq!(opts.len(), 2);
+        assert_eq!(opts[0], "wallet software (MetaMask, Phantom, etc.)");
+        assert_eq!(opts[1], "Bitwarden (encrypted backup of the raw key)");
+        // Explicit assertion that Physical is hidden:
+        assert!(
+            !opts.iter().any(|o| o.contains("seed phrase")),
+            "Physical option must not be offered when has_seed=false"
+        );
+    }
+
+    #[test]
+    fn key_disposition_options_software_is_default() {
+        // The first option is what `ask_choice` defaults to when the
+        // user just hits enter. Software is the safest default because
+        // it implies the wallet app holds the key (the user already
+        // has it loaded somewhere) — no recovery backup is implied
+        // either way, so the user has to consciously pick if they
+        // want one.
+        let with = key_disposition_options(true);
+        let without = key_disposition_options(false);
+        assert_eq!(with[0], "wallet software (MetaMask, Phantom, etc.)");
+        assert_eq!(without[0], "wallet software (MetaMask, Phantom, etc.)");
+    }
 }

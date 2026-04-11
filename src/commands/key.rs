@@ -100,18 +100,30 @@ pub fn import() -> Result<(), String> {
     let owner = prompt::ask("Owner", Some("personal"));
     crate::util::validate_owner(&owner)?;
 
-    // Step 4: Key disposition. If the user picks Bitwarden, we need
-    // to verify BW_SESSION is set BEFORE saving the wallet record so we
-    // can fail loudly without leaving an inconsistent state.
-    let disposition = prompt::ask_key_disposition();
+    // Step 4: Key disposition. The "seed phrase only" option is only
+    // shown when there's actually a seed (i.e. the import was via
+    // mnemonic, not via raw private key). Without this gating the
+    // user could pick "seed phrase only" with a raw-key import and
+    // get a silent fallback to Software, which would lie about
+    // where the key actually lives.
+    //
+    // If the user picks Bitwarden, we verify BW_SESSION is set BEFORE
+    // saving the wallet record so we can fail loudly without leaving
+    // an inconsistent state.
+    let disposition = prompt::ask_key_disposition(mnemonic.is_some());
     let key_storage = match disposition {
         prompt::KeyDisposition::Software => KeyStorage::Software,
         prompt::KeyDisposition::Physical => {
-            if mnemonic.is_some() {
-                KeyStorage::SeedOnly
-            } else {
-                KeyStorage::Software // raw key without seed → user keeps it
-            }
+            // Physical is only offered when has_seed=true above, so
+            // mnemonic.is_some() must hold here. Use a defensive
+            // assertion to make this invariant explicit; an unwrap
+            // would be acceptable but the assertion gives a clearer
+            // panic message if the prompt logic ever drifts.
+            debug_assert!(
+                mnemonic.is_some(),
+                "Physical disposition picked without a seed — prompt should have hidden this option"
+            );
+            KeyStorage::SeedOnly
         }
         prompt::KeyDisposition::Bitwarden => {
             // Fail fast if BW isn't unlocked. We'd rather error here than
