@@ -5,6 +5,7 @@ use comfy_table::{
     Table,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     tier: Option<String>,
     owner: Option<String>,
@@ -13,6 +14,7 @@ pub fn run(
     tag: Option<String>,
     status: Option<String>,
     software: Option<String>,
+    purpose: Option<String>,
 ) -> Result<(), String> {
     let conn = crate::util::db()?;
 
@@ -59,6 +61,17 @@ pub fn run(
             params.len() + 1
         ));
         params.push(Box::new(sw.clone()));
+    }
+    if let Some(ref p) = purpose {
+        // Case-insensitive substring match against the purpose field.
+        // LOWER() forces both sides to lowercase so "staking" matches
+        // "ETH Staking via Rocket Pool". Empty purpose (NULL) is
+        // treated as no match, which is the SQL default.
+        conditions.push(format!(
+            "LOWER(w.purpose) LIKE '%' || LOWER(?{}) || '%' ESCAPE '\\'",
+            params.len() + 1
+        ));
+        params.push(Box::new(crate::util::escape_like(p)));
     }
 
     let where_clause = if conditions.is_empty() {

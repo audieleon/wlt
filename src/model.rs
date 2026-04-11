@@ -367,11 +367,36 @@ pub struct Wallet {
     pub env_var: Option<String>,
     /// Risk acceptance note — suppresses audit warnings.
     pub accept_risk: Option<String>,
+    /// Free-form one-line description of what this wallet is for.
+    /// Examples: "Degen DeFi", "ETH staking via Rocket Pool",
+    /// "Cold storage backup, do not move funds". Capped at 200
+    /// characters by `wlt update --purpose` validation.
+    pub purpose: Option<String>,
 
     // Rich data
     pub identities: Vec<Identity>,
     pub tags: Vec<String>,
     pub journal: Vec<JournalEntry>,
+    /// Labeled URLs for quick navigation: dashboards, explorers,
+    /// pool sites, Safe UIs. Managed via `wlt link add/rm/ls`.
+    /// Round-trips through Bitwarden via the [links] section in
+    /// `format::to_bitwarden_notes`.
+    pub links: Vec<Link>,
+}
+
+/// A labeled URL attached to a wallet. Used for quick navigation
+/// to dashboards, explorers, pool sites, etc.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Link {
+    /// Short identifier for the link, unique per wallet (e.g.
+    /// "dashboard", "rpool-status", "safe-ui").
+    pub label: String,
+    /// Full URL. Validated to start with http:// or https:// at
+    /// the CLI layer; not enforced at the model layer so legacy
+    /// data with file:// or other schemes still loads.
+    pub url: String,
+    /// Date the link was added. Helps when reviewing stale links.
+    pub added: NaiveDate,
 }
 
 /// Local device identity — set during `wlt init`.

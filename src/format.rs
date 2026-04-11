@@ -116,6 +116,12 @@ pub fn to_bitwarden_notes(wallet: &Wallet) -> String {
     if let Some(ref risk) = wallet.accept_risk {
         lines.push(format!("accept_risk = {}", risk));
     }
+    if let Some(ref purpose) = wallet.purpose {
+        // Purpose is a single-line free-form description. The text
+        // escape helper handles any embedded newlines or tabs the
+        // user may have pasted in.
+        lines.push(format!("purpose = {}", escape_text(purpose)));
+    }
     // Safe deployment recipe — only meaningful for wallet_type=Safe.
     // Recorded so the deployment is reproducible across chains and so
     // `wlt safe verify` can recompute the predicted address from
@@ -192,6 +198,20 @@ pub fn to_bitwarden_notes(wallet: &Wallet) -> String {
         }
     }
 
+    // [links] section. Format:
+    //   <label> = <url> | <added-date>
+    // Labels are unique per wallet (enforced at the SQL layer). The
+    // added date is included so the round-trip preserves it without
+    // forcing a re-add. URLs themselves don't get pipe-escaped because
+    // pipes aren't valid URL characters.
+    if !wallet.links.is_empty() {
+        lines.push(String::new());
+        lines.push("[links]".to_string());
+        for link in &wallet.links {
+            lines.push(format!("{} = {} | {}", link.label, link.url, link.added));
+        }
+    }
+
     lines.join("\n")
 }
 
@@ -235,6 +255,7 @@ pub fn from_bitwarden_notes(notes: &str) -> Option<PartialWallet> {
                 "identities" => "identities",
                 "tags" => "tags",
                 "journal" => "journal",
+                "links" => "links",
                 _ => "",
             };
             continue;
@@ -262,6 +283,11 @@ pub fn from_bitwarden_notes(notes: &str) -> Option<PartialWallet> {
             "journal" => {
                 if let Some(entry) = parse_journal_entry(line) {
                     wallet.journal.push(entry);
+                }
+            }
+            "links" => {
+                if let Some(link) = parse_link(line) {
+                    wallet.links.push(link);
                 }
             }
             _ => {}
@@ -338,6 +364,7 @@ fn parse_wallet_field(wallet: &mut PartialWallet, line: &str) {
         "env_var" => wallet.env_var = Some(value.to_string()),
         "threshold" => wallet.threshold = Some(value.to_string()),
         "accept_risk" => wallet.accept_risk = Some(value.to_string()),
+        "purpose" => wallet.purpose = Some(unescape_text(value)),
         "safe_version" => wallet.safe_version = Some(value.to_string()),
         "safe_salt_nonce" => wallet.safe_salt_nonce = Some(value.to_string()),
         _ => {}
@@ -387,6 +414,29 @@ fn parse_identity(line: &str) -> Option<Identity> {
         value,
         expires,
     })
+}
+
+/// Parse a [links] section line. Format:
+///   <label> = <url> | <added-date>
+/// The added-date is optional in older format versions; if missing,
+/// today's date is used. Returns None if the line is malformed
+/// (silent drop matching how parse_signer / parse_identity behave).
+fn parse_link(line: &str) -> Option<crate::model::Link> {
+    let (label, rest) = line.split_once('=')?;
+    let label = label.trim().to_string();
+    if label.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = rest.splitn(2, '|').map(|s| s.trim()).collect();
+    let url = parts.first()?.to_string();
+    if url.is_empty() {
+        return None;
+    }
+    let added = parts
+        .get(1)
+        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+        .unwrap_or_else(|| chrono::Local::now().date_naive());
+    Some(crate::model::Link { label, url, added })
 }
 
 /// Parse a comma-separated chain list and validate each entry against
@@ -486,11 +536,13 @@ pub struct PartialWallet {
     pub identities: Vec<Identity>,
     pub tags: Vec<String>,
     pub journal: Vec<JournalEntry>,
+    pub links: Vec<Link>,
     pub created: Option<NaiveDate>,
     pub last_audit: Option<NaiveDate>,
     pub seed_ref: Option<String>,
     pub env_var: Option<String>,
     pub accept_risk: Option<String>,
+    pub purpose: Option<String>,
     pub safe_version: Option<String>,
     pub safe_salt_nonce: Option<String>,
 }
@@ -517,6 +569,8 @@ impl Default for PartialWallet {
             seed_ref: None,
             env_var: None,
             accept_risk: None,
+            purpose: None,
+            links: Vec::new(),
             safe_version: None,
             safe_salt_nonce: None,
         }
@@ -680,6 +734,8 @@ mod tests {
             accept_risk: None,
             safe_version: None,
             safe_salt_nonce: None,
+            purpose: None,
+            links: Vec::new(),
         }
     }
 
@@ -776,6 +832,8 @@ mod tests {
             accept_risk: None,
             safe_version: None,
             safe_salt_nonce: None,
+            purpose: None,
+            links: Vec::new(),
         };
         let notes = to_bitwarden_notes(&wallet);
         let parsed = from_bitwarden_notes(&notes).expect("should parse");
@@ -875,6 +933,8 @@ mod tests {
             accept_risk: None,
             safe_version: None,
             safe_salt_nonce: None,
+            purpose: None,
+            links: Vec::new(),
         };
 
         let notes = to_bitwarden_notes(&wallet);
@@ -911,6 +971,8 @@ mod tests {
             accept_risk: None,
             safe_version: None,
             safe_salt_nonce: None,
+            purpose: None,
+            links: Vec::new(),
         };
 
         let notes = to_bitwarden_notes(&wallet);
@@ -952,6 +1014,8 @@ mod tests {
             accept_risk: None,
             safe_version: None,
             safe_salt_nonce: None,
+            purpose: None,
+            links: Vec::new(),
         };
         let notes = to_bitwarden_notes(&wallet);
         let parsed = from_bitwarden_notes(&notes).expect("should parse");
@@ -990,6 +1054,8 @@ mod tests {
             accept_risk: None,
             safe_version: None,
             safe_salt_nonce: None,
+            purpose: None,
+            links: Vec::new(),
         };
         let notes = to_bitwarden_notes(&wallet);
         let parsed = from_bitwarden_notes(&notes).expect("should parse");
@@ -1053,6 +1119,8 @@ mod tests {
             accept_risk: None,
             safe_version: None,
             safe_salt_nonce: None,
+            purpose: None,
+            links: Vec::new(),
         };
         let notes = to_bitwarden_notes(&wallet);
         let parsed = from_bitwarden_notes(&notes).expect("should parse");
@@ -1085,6 +1153,8 @@ mod tests {
             accept_risk: Some("Winding down, sweeping dust".to_string()),
             safe_version: None,
             safe_salt_nonce: None,
+            purpose: None,
+            links: Vec::new(),
         };
 
         let notes = to_bitwarden_notes(&wallet);
@@ -1144,6 +1214,8 @@ mod tests {
             accept_risk: None,
             safe_version: None,
             safe_salt_nonce: None,
+            purpose: None,
+            links: Vec::new(),
         };
 
         let notes = to_bitwarden_notes(&wallet);
@@ -1204,6 +1276,8 @@ mod tests {
             accept_risk: None,
             safe_version: None,
             safe_salt_nonce: None,
+            purpose: None,
+            links: Vec::new(),
         };
 
         let notes = to_bitwarden_notes(&wallet);

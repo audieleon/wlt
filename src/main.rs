@@ -61,6 +61,11 @@ enum Commands {
         status: Option<String>,
         #[arg(long)]
         software: Option<String>,
+        /// Substring match against the wallet's purpose field
+        /// (case-insensitive). Useful for "find all my staking
+        /// wallets" type queries: `wlt ls --purpose staking`.
+        #[arg(long)]
+        purpose: Option<String>,
     },
     /// Full detail on one tracked wallet by name (offline only)
     Show { name: String },
@@ -113,6 +118,9 @@ enum Commands {
         /// Specific chain explorer
         #[arg(long)]
         chain: Option<String>,
+        /// Open one of the user-defined links from `wlt link add` by label
+        #[arg(long)]
+        link: Option<String>,
     },
     /// Lookup an address across wallets and contacts (alias for screen)
     Whois {
@@ -219,6 +227,12 @@ enum Commands {
         env_var: Option<String>,
         #[arg(long)]
         accept_risk: Option<String>,
+        /// One-line description of what this wallet is for. Examples:
+        /// "Degen DeFi", "ETH staking via Rocket Pool", "Cold storage
+        /// backup, do not move funds". Capped at 200 characters. Pass
+        /// an empty string to clear: --purpose ""
+        #[arg(long)]
+        purpose: Option<String>,
         /// Replace the chains_deployed list (comma-separated, e.g.
         /// "eth,base,bnb"). Each chain must exist in the chain registry.
         /// Pass an empty string to clear: --chains ""
@@ -275,6 +289,13 @@ enum Commands {
     Contact {
         #[command(subcommand)]
         action: ContactAction,
+    },
+    /// Manage labeled URLs attached to a wallet (dashboards, pool
+    /// sites, Safe UIs, etc.). Each wallet can have any number of
+    /// links, identified by a unique label.
+    Link {
+        #[command(subcommand)]
+        action: LinkAction,
     },
     /// Add a tag to a wallet
     Tag { name: String, tag: String },
@@ -512,6 +533,20 @@ enum SafeAction {
 }
 
 #[derive(Subcommand)]
+enum LinkAction {
+    /// Add a link (or update the URL if the label already exists)
+    Add {
+        wallet: String,
+        label: String,
+        url: String,
+    },
+    /// Remove a link
+    Rm { wallet: String, label: String },
+    /// List links for a wallet
+    Ls { wallet: String },
+}
+
+#[derive(Subcommand)]
 enum ContactAction {
     /// Add a known external address
     Add {
@@ -576,9 +611,11 @@ fn main() {
                 tag,
                 status,
                 software,
+                purpose,
             } => {
-                if let Err(e) = commands::ls::run(tier, owner, chain, device, tag, status, software)
-                {
+                if let Err(e) = commands::ls::run(
+                    tier, owner, chain, device, tag, status, software, purpose,
+                ) {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }
@@ -719,6 +756,7 @@ fn main() {
                 seed_ref,
                 env_var,
                 accept_risk,
+                purpose,
                 chains,
                 yes,
             } => {
@@ -729,6 +767,7 @@ fn main() {
                     seed_ref,
                     env_var,
                     accept_risk,
+                    purpose,
                     chains,
                     yes,
                 ) {
@@ -742,6 +781,19 @@ fn main() {
                 keep_remote,
             } => {
                 if let Err(e) = commands::rm::run(&name, yes, keep_remote) {
+                    eprintln!("Error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            Commands::Link { action } => {
+                let result = match action {
+                    LinkAction::Add { wallet, label, url } => {
+                        commands::link::add(&wallet, &label, &url)
+                    }
+                    LinkAction::Rm { wallet, label } => commands::link::remove(&wallet, &label),
+                    LinkAction::Ls { wallet } => commands::link::list(&wallet),
+                };
+                if let Err(e) = result {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }
@@ -859,8 +911,9 @@ fn main() {
                 portfolio,
                 approvals,
                 chain,
+                link,
             } => {
-                if let Err(e) = commands::open::run(&name, ui, portfolio, approvals, chain) {
+                if let Err(e) = commands::open::run(&name, ui, portfolio, approvals, chain, link) {
                     eprintln!("Error: {}", e);
                     std::process::exit(1);
                 }

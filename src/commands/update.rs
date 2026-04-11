@@ -6,6 +6,11 @@
 use chrono::Local;
 use colored::Colorize;
 
+/// Maximum length of the `purpose` field. Forces it to be a one-line
+/// description that fits on a typical 200-column terminal row without
+/// wrapping. Long-form context belongs in the journal, not in purpose.
+const MAX_PURPOSE_LEN: usize = 200;
+
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     name: &str,
@@ -14,6 +19,7 @@ pub fn run(
     seed_ref: Option<String>,
     env_var: Option<String>,
     accept_risk: Option<String>,
+    purpose: Option<String>,
     chains: Option<Vec<String>>,
     yes: bool,
 ) -> Result<(), String> {
@@ -112,6 +118,29 @@ pub fn run(
         sets.push(format!("accept_risk = ?{}", params.len() + 1));
         params.push(Box::new(r.clone()));
         changes.push(("accept_risk", r));
+    }
+    if let Some(p) = purpose {
+        let trimmed = p.trim();
+        if trimmed.len() > MAX_PURPOSE_LEN {
+            return Err(format!(
+                "purpose exceeds {} characters ({} given). Long-form context \
+                 belongs in `wlt note`, not in purpose.",
+                MAX_PURPOSE_LEN,
+                trimmed.len()
+            ));
+        }
+        // Empty string clears the purpose (stored as NULL).
+        let stored: Option<String> = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+        sets.push(format!("purpose = ?{}", params.len() + 1));
+        params.push(Box::new(stored.clone()));
+        changes.push((
+            "purpose",
+            stored.unwrap_or_else(|| "(cleared)".to_string()),
+        ));
     }
     if let Some(ref c) = chains {
         // Validate every chain against the registry so we never store

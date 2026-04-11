@@ -1121,6 +1121,7 @@ fn pull_from_bitwarden(session: &str) -> Result<(), String> {
         "DELETE FROM journal;
          DELETE FROM identities;
          DELETE FROM signers;
+         DELETE FROM wallet_links;
          DELETE FROM wallets;
          DELETE FROM contacts;",
     )
@@ -1240,15 +1241,15 @@ fn insert_wallet(
         "INSERT INTO wallets (
             name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
             address, owner, status, origin, key_storage, threshold,
-            created, last_audit, seed_ref, env_var, accept_risk, tags,
+            created, last_audit, seed_ref, env_var, accept_risk, purpose, tags,
             bw_item_id, bw_folder_id, bw_revision_date,
             safe_version, safe_salt_nonce,
             updated_at, last_pushed_at
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21,
-            ?22, ?23,
-            ?24, ?24
+            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
+            ?23, ?24,
+            ?25, ?25
         )",
         rusqlite::params![
             name,
@@ -1268,6 +1269,7 @@ fn insert_wallet(
             p.seed_ref,
             p.env_var,
             p.accept_risk,
+            p.purpose,
             p.tags.join(","),
             bw_item_id,
             bw_folder_id,
@@ -1278,6 +1280,26 @@ fn insert_wallet(
         ],
     )
     .map_err(|e| format!("Failed to insert wallet {}: {}", name, e))?;
+
+    // Insert wallet_links rows from the parsed [links] section.
+    // INSERT OR IGNORE for the same robustness reason as signers/
+    // identities — a manually-edited BW item with two links sharing
+    // the same label shouldn't abort the entire pull transaction.
+    for link in &p.links {
+        let rows = conn
+            .execute(
+                "INSERT OR IGNORE INTO wallet_links (wallet_name, label, url, added)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![name, link.label, link.url, link.added.to_string()],
+            )
+            .map_err(|e| format!("Failed to insert link for {}: {}", name, e))?;
+        if rows == 0 {
+            eprintln!(
+                "warning: duplicate link label '{}' on '{}' — kept the first, dropped the rest",
+                link.label, name
+            );
+        }
+    }
 
     // Use INSERT OR IGNORE for signers and identities so a duplicate
     // name (which can happen if a BW item was manually edited and
@@ -1379,7 +1401,7 @@ fn load_wallet(conn: &Connection, name: &str) -> Result<Wallet, String> {
             "SELECT name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
                     address, owner, status, origin, key_storage, threshold,
                     created, last_audit, seed_ref, env_var, accept_risk, tags,
-                    safe_version, safe_salt_nonce
+                    safe_version, safe_salt_nonce, purpose
              FROM wallets WHERE name = ?1",
             [name],
             |row| {
@@ -1408,6 +1430,7 @@ fn load_wallet(conn: &Connection, name: &str) -> Result<Wallet, String> {
                     identities: Vec::new(),
                     tags: split_csv(&tags),
                     journal: Vec::new(),
+                    links: Vec::new(),
                     created: NaiveDate::parse_from_str(&created_str, "%Y-%m-%d")
                         .unwrap_or_else(|_| Local::now().date_naive()),
                     last_audit: last_audit_str
@@ -1417,10 +1440,29 @@ fn load_wallet(conn: &Connection, name: &str) -> Result<Wallet, String> {
                     accept_risk: row.get(16)?,
                     safe_version: row.get(18)?,
                     safe_salt_nonce: row.get(19)?,
+                    purpose: row.get(20)?,
                 })
             },
         )
         .map_err(|e| format!("Failed to load wallet {}: {}", name, e))?;
+
+    // Load wallet_links — labeled URLs added via `wlt link add`.
+    let mut link_stmt = conn
+        .prepare("SELECT label, url, added FROM wallet_links WHERE wallet_name = ?1 ORDER BY id")
+        .map_err(|e| format!("Query error: {}", e))?;
+    wallet.links = link_stmt
+        .query_map([name], |row| {
+            let added_str: String = row.get(2)?;
+            Ok(crate::model::Link {
+                label: row.get(0)?,
+                url: row.get(1)?,
+                added: NaiveDate::parse_from_str(&added_str, "%Y-%m-%d")
+                    .unwrap_or_else(|_| Local::now().date_naive()),
+            })
+        })
+        .map_err(|e| format!("Query error: {}", e))?
+        .filter_map(|r| r.ok())
+        .collect();
 
     // Load signers
     let mut signer_stmt = conn

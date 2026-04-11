@@ -172,6 +172,8 @@ pub fn run(name: &str) -> Result<(), String> {
             accept_risk: None,
             safe_version: None,
             safe_salt_nonce: None,
+            purpose: None,
+            links: Vec::new(),
         };
         match crate::commands::sync::push_wallet_with_key(&transient, private_key.clone()) {
             Ok(ids) => Some(ids),

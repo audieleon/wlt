@@ -9,6 +9,7 @@ pub mod export;
 pub mod identity;
 pub mod init;
 pub mod key;
+pub mod link;
 pub mod ls;
 pub mod note;
 pub mod notes;

@@ -188,6 +188,8 @@ pub fn import() -> Result<(), String> {
             accept_risk: None,
             safe_version: None,
             safe_salt_nonce: None,
+            purpose: None,
+            links: Vec::new(),
         };
         match crate::commands::sync::push_wallet_with_key(&wallet, private_key.clone()) {
             Ok(ids) => Some(ids),
@@ -547,6 +549,8 @@ fn load_wallet_for_store(
                 accept_risk: None,
                 safe_version: None,
                 safe_salt_nonce: None,
+                purpose: None,
+                links: Vec::new(),
             })
         },
     )

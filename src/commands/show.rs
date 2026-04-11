@@ -12,7 +12,7 @@ pub fn run(name: &str) -> Result<(), String> {
         .query_row(
             "SELECT name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
                     address, owner, status, origin, key_storage, threshold,
-                    created, last_audit, seed_ref, env_var, accept_risk, tags
+                    created, last_audit, seed_ref, env_var, accept_risk, tags, purpose
              FROM wallets WHERE name = ?1",
             [name],
             |row| {
@@ -35,10 +35,24 @@ pub fn run(name: &str) -> Result<(), String> {
                     env_var: row.get(15)?,
                     accept_risk: row.get(16)?,
                     tags: row.get::<_, String>(17)?,
+                    purpose: row.get(18)?,
                 })
             },
         )
         .map_err(|_| crate::util::wallet_not_found(&conn, name))?;
+
+    // Fetch links
+    let mut link_stmt = conn
+        .prepare(
+            "SELECT label, url FROM wallet_links
+             WHERE wallet_name = ?1 ORDER BY label",
+        )
+        .map_err(|e| format!("Query error: {}", e))?;
+    let links: Vec<(String, String)> = link_stmt
+        .query_map([name], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|e| format!("Query error: {}", e))?
+        .filter_map(|r| r.ok())
+        .collect();
 
     // Fetch signers
     let mut signer_stmt = conn
@@ -169,6 +183,9 @@ pub fn run(name: &str) -> Result<(), String> {
     if !wallet.tags.is_empty() {
         println!("  {:<16} {}", "Tags:".dimmed(), wallet.tags.cyan());
     }
+    if let Some(ref purpose) = wallet.purpose {
+        println!("  {:<16} {}", "Purpose:".dimmed(), purpose.bold());
+    }
     if let Some(ref risk) = wallet.accept_risk {
         println!("  {:<16} {}", "Risk accepted:".dimmed(), risk.yellow());
     }
@@ -232,6 +249,21 @@ pub fn run(name: &str) -> Result<(), String> {
             "Squads UI:".dimmed(),
             term::hyperlink(&url, &url).cyan()
         );
+    }
+
+    // User-defined links — anything the user added with `wlt link add`.
+    // Rendered as clickable hyperlinks in supporting terminals so the
+    // user can jump straight to a dashboard / pool site / Safe UI.
+    if !links.is_empty() {
+        println!();
+        println!("  {}", "Links:".dimmed());
+        for (label, url) in &links {
+            println!(
+                "    {} {}",
+                format!("{}:", label).dimmed(),
+                term::hyperlink(url, url).cyan()
+            );
+        }
     }
 
     // Signers
@@ -358,6 +390,7 @@ struct WalletDetail {
     env_var: Option<String>,
     accept_risk: Option<String>,
     tags: String,
+    purpose: Option<String>,
 }
 
 #[allow(dead_code)]

@@ -192,6 +192,12 @@ fn rename_local(
     )
     .map_err(|e| format!("Failed to update wallet_activity references: {}", e))?;
 
+    tx.execute(
+        "UPDATE wallet_links SET wallet_name = ?1 WHERE wallet_name = ?2",
+        rusqlite::params![new, old],
+    )
+    .map_err(|e| format!("Failed to update wallet_links references: {}", e))?;
+
     // Add an audit-trail journal entry on the renamed wallet so the
     // history shows where the name came from.
     tx.execute(
@@ -281,6 +287,14 @@ mod tests {
                 last_scanned    TEXT NOT NULL,
                 PRIMARY KEY (wallet_name, chain)
             );
+            CREATE TABLE wallet_links (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                wallet_name     TEXT NOT NULL REFERENCES wallets(name) ON DELETE CASCADE,
+                label           TEXT NOT NULL,
+                url             TEXT NOT NULL,
+                added           TEXT NOT NULL,
+                UNIQUE(wallet_name, label)
+            );
             ",
         )
         .unwrap();
@@ -316,6 +330,12 @@ mod tests {
         conn.execute(
             "INSERT INTO wallet_activity (wallet_name, chain, last_scanned)
              VALUES (?1, 'eth', '2026-01-01T00:00:00Z')",
+            [name],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO wallet_links (wallet_name, label, url, added)
+             VALUES (?1, 'dashboard', 'https://example.com/dash', '2026-01-01')",
             [name],
         )
         .unwrap();
@@ -358,12 +378,14 @@ mod tests {
         // journal has the original entry PLUS the auto-added rename audit entry
         assert_eq!(count_with_name(&conn, "journal", "new-name"), 2);
         assert_eq!(count_with_name(&conn, "wallet_activity", "new-name"), 1);
+        assert_eq!(count_with_name(&conn, "wallet_links", "new-name"), 1);
 
         // Old children all gone
         assert_eq!(count_with_name(&conn, "signers", "old-name"), 0);
         assert_eq!(count_with_name(&conn, "identities", "old-name"), 0);
         assert_eq!(count_with_name(&conn, "journal", "old-name"), 0);
         assert_eq!(count_with_name(&conn, "wallet_activity", "old-name"), 0);
+        assert_eq!(count_with_name(&conn, "wallet_links", "old-name"), 0);
     }
 
     #[test]

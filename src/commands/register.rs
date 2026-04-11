@@ -190,6 +190,8 @@ pub fn run(
             .clone()
             .or_else(|| if is_multisig { Some("1.4.1".to_string()) } else { None }),
         safe_salt_nonce: salt_nonce_arg.clone(),
+        purpose: None,
+        links: Vec::new(),
     };
 
     // P6: wrap insert + journal in a single transaction so a failure

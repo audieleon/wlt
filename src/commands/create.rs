@@ -259,6 +259,8 @@ pub fn run(
         accept_risk: None,
         safe_version: None,
         safe_salt_nonce: None,
+        purpose: None,
+        links: Vec::new(),
     };
 
     // P1 reorder: if the key needs to live in Bitwarden, push it FIRST

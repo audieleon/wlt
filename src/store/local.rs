@@ -99,6 +99,7 @@ pub fn init_db() -> Result<Connection> {
             seed_ref          TEXT,
             env_var           TEXT,
             accept_risk       TEXT,
+            purpose           TEXT,
             tags              TEXT NOT NULL DEFAULT '',
             bw_item_id        TEXT,
             bw_folder_id      TEXT,
@@ -107,6 +108,15 @@ pub fn init_db() -> Result<Connection> {
             safe_salt_nonce   TEXT,
             updated_at        TEXT NOT NULL,
             last_pushed_at    TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS wallet_links (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            wallet_name     TEXT NOT NULL REFERENCES wallets(name) ON DELETE CASCADE,
+            label           TEXT NOT NULL,
+            url             TEXT NOT NULL,
+            added           TEXT NOT NULL,
+            UNIQUE(wallet_name, label)
         );
 
         CREATE TABLE IF NOT EXISTS signers (
@@ -185,7 +195,7 @@ pub fn init_db() -> Result<Connection> {
 
 /// Current schema version. Bump this and add a migration block
 /// in `run_migrations` whenever the schema changes.
-const CURRENT_SCHEMA_VERSION: i64 = 5;
+const CURRENT_SCHEMA_VERSION: i64 = 6;
 
 /// Apply schema migrations from whatever version the DB is on to
 /// `CURRENT_SCHEMA_VERSION`. Each migration is wrapped in a transaction
@@ -333,6 +343,41 @@ fn run_migrations(conn: &Connection) -> Result<()> {
             conn.execute("ALTER TABLE wallets ADD COLUMN safe_salt_nonce TEXT", [])?;
         }
         conn.execute("INSERT INTO _schema_version (version) VALUES (5)", [])?;
+    }
+
+    if version < 6 {
+        // v6: add purpose field on wallets and a wallet_links table.
+        // purpose is a single-line description of what the wallet is
+        // for (e.g. "Degen DeFi", "ETH staking via Rocket Pool"). Helps
+        // future-you remember why a wallet exists when grepping a
+        // sea of names. wallet_links stores labeled URLs per wallet
+        // for quick navigation to dashboards / explorers / pool sites.
+        let has_purpose: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('wallets') WHERE name = 'purpose'",
+                [],
+                |row| row.get::<_, i64>(0).map(|c| c > 0),
+            )
+            .unwrap_or(false);
+        if !has_purpose {
+            conn.execute("ALTER TABLE wallets ADD COLUMN purpose TEXT", [])?;
+        }
+        // CREATE TABLE IF NOT EXISTS is at the top of init_db so the
+        // wallet_links table already exists for fresh DBs. For
+        // upgrading DBs we explicitly create it here so the migration
+        // is self-contained.
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS wallet_links (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                wallet_name     TEXT NOT NULL REFERENCES wallets(name) ON DELETE CASCADE,
+                label           TEXT NOT NULL,
+                url             TEXT NOT NULL,
+                added           TEXT NOT NULL,
+                UNIQUE(wallet_name, label)
+            )",
+            [],
+        )?;
+        conn.execute("INSERT INTO _schema_version (version) VALUES (6)", [])?;
     }
 
     Ok(())

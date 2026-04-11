@@ -6,17 +6,20 @@
 //!   --portfolio   Debank portfolio view
 //!   --approvals   revoke.cash approval manager
 //!   --chain X     specific chain explorer (eth, arb, base, etc.)
+//!   --link L      one of the user-defined links from `wlt link add`
 
 use colored::Colorize;
 
 use crate::chain::registry;
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     name: &str,
     ui: bool,
     portfolio: bool,
     approvals: bool,
     chain: Option<String>,
+    link: Option<String>,
 ) -> Result<(), String> {
     let conn = crate::util::db()?;
 
@@ -30,7 +33,23 @@ pub fn run(
 
     let (address, wallet_type, chain_family) = row;
 
-    let url = if ui {
+    let url = if let Some(label) = link {
+        // Look up the user-defined link by label. Errors clearly if
+        // the label doesn't exist on this wallet.
+        let url: String = conn
+            .query_row(
+                "SELECT url FROM wallet_links WHERE wallet_name = ?1 AND label = ?2",
+                [name, &label],
+                |row| row.get(0),
+            )
+            .map_err(|_| {
+                format!(
+                    "No link '{}' on wallet '{}'. Run `wlt link ls {}` to see all links.",
+                    label, name, name
+                )
+            })?;
+        url
+    } else if ui {
         match wallet_type.as_str() {
             "safe" => format!("https://app.safe.global/eth:{}", address),
             "squads" => format!("https://v4.squads.so/squad/{}", address),
