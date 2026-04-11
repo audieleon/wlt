@@ -95,6 +95,10 @@ pub fn mask_value(value: &str) -> String {
 
 /// Resolve a value with env-var override.
 /// Env var name: `WLT_<KEY>` with dots → underscores, uppercased.
+///
+/// If `config.toml` exists but is corrupt, prints a warning to stderr
+/// before falling back. Previously the load Err arm was swallowed via
+/// `.ok()`, so a typo'd config silently produced empty results.
 pub fn resolve(key: &str) -> Option<String> {
     let env_key = format!("WLT_{}", key.to_uppercase().replace('.', "_"));
     if let Ok(v) = std::env::var(&env_key) {
@@ -102,9 +106,16 @@ pub fn resolve(key: &str) -> Option<String> {
             return Some(v);
         }
     }
-    AppConfig::load()
-        .ok()
-        .and_then(|c| c.get(key).map(String::from))
+    match AppConfig::load() {
+        Ok(c) => c.get(key).map(String::from),
+        Err(e) => {
+            eprintln!(
+                "warning: config.toml could not be loaded ({}); resolving '{}' as unset",
+                e, key
+            );
+            None
+        }
+    }
 }
 
 #[cfg(test)]

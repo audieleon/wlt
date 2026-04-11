@@ -82,9 +82,23 @@ pub fn resolve(chain_id: &str) -> Option<String> {
     }
 
     // 2. rpc.toml
-    if let Ok(cfg) = RpcConfig::load() {
-        if let Some(v) = cfg.rpc.get(chain_id) {
-            return Some(v.clone());
+    // Distinguish "file doesn't exist" (fine, fall through) from
+    // "file is corrupt" (warn loudly so the user knows their custom
+    // RPC config isn't being honored). Previously the Err arm was
+    // silently swallowed via `if let Ok(...)`, which let typo'd
+    // rpc.toml files quietly fall back to the public RPC without
+    // any signal that the user's intended override wasn't applied.
+    match RpcConfig::load() {
+        Ok(cfg) => {
+            if let Some(v) = cfg.rpc.get(chain_id) {
+                return Some(v.clone());
+            }
+        }
+        Err(e) => {
+            eprintln!(
+                "warning: rpc.toml could not be loaded ({}); falling back to public RPC",
+                e
+            );
         }
     }
 

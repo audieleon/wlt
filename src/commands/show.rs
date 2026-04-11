@@ -244,12 +244,19 @@ pub fn run(name: &str) -> Result<(), String> {
         );
         for s in &signers {
             let short_addr = shorten_address(&s.address);
-            let location = if let Some(ref bp) = s.browser_profile {
-                format!("{} / {} / {}", s.device, s.software, bp)
-            } else {
-                format!("{} / {}", s.device, s.software)
-            };
-            println!("    {:<20} {}  {}", s.name, short_addr.dimmed(), location);
+            let mut location_parts = vec![s.device.clone(), s.software.clone()];
+            if let Some(ref bp) = s.browser_profile {
+                location_parts.push(bp.clone());
+            }
+            let location = location_parts.join(" / ");
+            // Two-line layout instead of fixed-width padding so long
+            // signer names, locations, and derivation paths don't
+            // collide and break column alignment.
+            println!("    {} {}", s.name.bold(), short_addr.dimmed());
+            println!("      {}", location.dimmed());
+            if let Some(ref dp) = s.derivation_path {
+                println!("      {} {}", "path:".dimmed(), dp.dimmed());
+            }
         }
     }
 

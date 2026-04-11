@@ -48,17 +48,20 @@ pub fn run() -> Result<(), String> {
     // Step 3
     println!("{} {}", "3.".red().bold(), "SWEEP REMAINING FUNDS".bold());
     println!("     Move what's left to a fresh wallet you control.");
-    println!("     Generate one with: {}", "wlt create evm".cyan());
     println!(
-        "     Or import an existing safe address with: {}",
-        "wlt register evm <name>".cyan()
+        "     Generate one (interactive): {}",
+        "wlt create evm".cyan()
+    );
+    println!(
+        "     Or import an existing safe address (interactive): {}",
+        "wlt register evm".cyan()
     );
     println!();
 
     // Step 4
     println!("{} {}", "4.".red().bold(), "MARK COMPROMISED".bold());
     println!("     Tag the affected wallet so you and tools know not to use it:");
-    println!("     {}", "wlt compromise <name>".cyan());
+    println!("     {}", "wlt compromise NAME".cyan());
     println!();
 
     // Step 5
@@ -66,7 +69,7 @@ pub fn run() -> Result<(), String> {
     println!("     Record what happened, when you discovered it, and what you did:");
     println!(
         "     {}",
-        "wlt note <name> \"Compromised on YYYY-MM-DD: <what happened>\"".cyan()
+        "wlt note NAME \"Compromised on YYYY-MM-DD: what happened\"".cyan()
     );
     println!();
 

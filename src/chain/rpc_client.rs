@@ -31,8 +31,7 @@ pub fn eth_get_transaction_count(rpc_url: &str, address: &str) -> Result<u64, St
         .and_then(|v| v.as_str())
         .ok_or_else(|| "missing result in eth_getTransactionCount".to_string())?;
 
-    let stripped = hex.strip_prefix("0x").unwrap_or(hex);
-    u64::from_str_radix(stripped, 16).map_err(|e| format!("bad hex nonce: {}", e))
+    parse_hex_u64(hex).map_err(|e| format!("RPC returned invalid nonce ({}): {}", hex, e))
 }
 
 /// Most recent block number — useful for sanity checks.
@@ -49,8 +48,16 @@ pub fn eth_block_number(rpc_url: &str) -> Result<u64, String> {
         .get("result")
         .and_then(|v| v.as_str())
         .ok_or_else(|| "missing result in eth_blockNumber".to_string())?;
+    parse_hex_u64(hex).map_err(|e| format!("RPC returned invalid block number ({}): {}", hex, e))
+}
+
+/// Parse a 0x-prefixed (or unprefixed) hex string into u64. Wraps the
+/// parser error so the caller gets a clearer message than the raw
+/// `from_str_radix` "number too large to fit in target type" output.
+fn parse_hex_u64(hex: &str) -> Result<u64, String> {
     let stripped = hex.strip_prefix("0x").unwrap_or(hex);
-    u64::from_str_radix(stripped, 16).map_err(|e| format!("bad hex block: {}", e))
+    u64::from_str_radix(stripped, 16)
+        .map_err(|e| format!("hex parse failed: {}", e))
 }
 
 /// One asset transfer record returned by alchemy_getAssetTransfers.
@@ -205,10 +212,13 @@ fn post_json(url: &str, body: &Value) -> Result<Value, String> {
         .timeout(TIMEOUT)
         .set("content-type", "application/json")
         .send_string(&body.to_string())
-        .map_err(|e| format!("request failed: {}", short(&e.to_string())))?;
+        // ureq's Display impl includes the request URL, which for
+        // Alchemy/Infura/etc. embeds the API key. Mask the URL out
+        // of the error string before surfacing to the caller.
+        .map_err(|e| format!("request failed: {}", short(&scrub_url(&e.to_string(), url))))?;
 
     if resp.status() != 200 {
-        return Err(format!("HTTP {}", resp.status()));
+        return Err(format!("HTTP {} from {}", resp.status(), masked_host(url)));
     }
 
     let value: Value = resp
@@ -216,15 +226,39 @@ fn post_json(url: &str, body: &Value) -> Result<Value, String> {
         .map_err(|e| format!("bad json: {}", short(&e.to_string())))?;
 
     if let Some(err) = value.get("error") {
-        return Err(format!("rpc error: {}", short(&err.to_string())));
+        // RPC-level errors can also echo back parts of the request
+        // URL on some providers; scrub for safety.
+        return Err(format!(
+            "rpc error: {}",
+            short(&scrub_url(&err.to_string(), url))
+        ));
     }
 
     Ok(value)
 }
 
+/// Replace any occurrence of `secret_url` (the full RPC URL with API
+/// key) inside `text` with the masked form. Used so error messages
+/// don't accidentally surface the API key when ureq or the RPC server
+/// echoes the request URL back in its error string.
+fn scrub_url(text: &str, secret_url: &str) -> String {
+    let masked = crate::store::rpc::mask_url(secret_url);
+    text.replace(secret_url, &masked)
+}
+
+/// Return only the host portion of an RPC URL, with the API key
+/// masked. Suitable for "HTTP 401 from <host>" style messages.
+fn masked_host(url: &str) -> String {
+    crate::store::rpc::mask_url(url)
+}
+
 fn short(s: &str) -> String {
-    if s.len() > 100 {
-        format!("{}…", &s[..100])
+    // Char-aware truncation so a multibyte UTF-8 char straddling
+    // byte index 100 doesn't panic at a non-char boundary.
+    let max_chars = 100;
+    if s.chars().count() > max_chars {
+        let head: String = s.chars().take(max_chars).collect();
+        format!("{}…", head)
     } else {
         s.to_string()
     }

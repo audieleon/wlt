@@ -243,7 +243,19 @@ fn screen_address(
         print_ens_lookup(address);
     }
     if sanctions {
-        print_sanctions_placeholder(address);
+        // Chainalysis screening expects EVM addresses. Calling it for
+        // Bitcoin or Solana addresses wastes API quota and produces
+        // false-clean results because the address shape isn't valid
+        // for the screening endpoint. Match the ENS gate above.
+        if family == ChainFamily::Evm {
+            print_sanctions_placeholder(address);
+        } else {
+            println!(
+                "  {:<14} {}",
+                "Sanctions:".dimmed(),
+                "(skipped — sanctions screening only supports EVM addresses)".dimmed()
+            );
+        }
     }
     println!();
     print_explorer_links(address, family);

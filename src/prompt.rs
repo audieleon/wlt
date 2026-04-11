@@ -7,7 +7,18 @@ use std::io::{self, Write};
 
 use colored::Colorize;
 
+/// Maximum number of bytes accepted from a single prompt. Anything
+/// longer is rejected up front so a runaway pipe or accidental paste
+/// of a giant blob can't balloon a wallet name into the database.
+/// 4 KiB is plenty for any reasonable identifier or note.
+const MAX_PROMPT_BYTES: usize = 4096;
+
 /// Prompt for a string value. Returns the default if the user presses enter.
+///
+/// Errors out (via `process::exit`) if stdin is broken — previously
+/// `read_line` errors were silently swallowed via `.ok()`, which made
+/// `ask_required` loop forever on a closed pipe and made automation
+/// brittle. Now we exit cleanly with a clear message.
 pub fn ask(label: &str, default: Option<&str>) -> String {
     if let Some(def) = default {
         print!("{} [{}]: ", label, def.cyan());
@@ -17,7 +28,30 @@ pub fn ask(label: &str, default: Option<&str>) -> String {
     io::stdout().flush().ok();
 
     let mut input = String::new();
-    io::stdin().read_line(&mut input).ok();
+    let read_result = io::stdin().read_line(&mut input);
+    match read_result {
+        Ok(0) => {
+            // EOF on the first read: stdin is closed (e.g. piped from
+            // a closed source). Don't loop forever — surface a clear
+            // error and exit.
+            eprintln!("\nError: stdin closed before any input was read.");
+            std::process::exit(1);
+        }
+        Ok(_) => {}
+        Err(e) => {
+            eprintln!("\nError reading stdin: {}", e);
+            std::process::exit(1);
+        }
+    }
+    if input.len() > MAX_PROMPT_BYTES {
+        eprintln!(
+            "\nError: input exceeds {} bytes ({}). Refusing to store \
+             unbounded user input.",
+            MAX_PROMPT_BYTES,
+            input.len()
+        );
+        std::process::exit(1);
+    }
     let input = input.trim().to_string();
 
     if input.is_empty() {

@@ -398,14 +398,56 @@ fn push_to_bitwarden(session: &str, force: bool) -> Result<(), String> {
             Some(id) if !id.is_empty() => {
                 // Compare-and-swap: fetch the current BW revision and
                 // bail if it has moved on since we last saw it.
+                //
+                // Distinguish error classes from get_item:
+                //   - Ok(remote): compare revision_date
+                //   - 404 / item-gone: treat as "no conflict, recreate"
+                //   - other errors (network, auth): refuse to push
+                //     blindly; surface the error so we don't overwrite
+                //     a remote we couldn't verify.
                 if !force {
-                    if let Ok(remote) = bw::get_item(session, &id) {
-                        let remote_rev = remote.revision_date.clone();
-                        if remote_rev.is_some() && remote_rev != local_rev {
+                    match bw::get_item(session, &id) {
+                        Ok(remote) => {
+                            // If remote has no revision_date, we can't
+                            // compare. Treat that as a conflict and let
+                            // the user reconcile manually rather than
+                            // silently overwriting.
+                            let remote_rev = remote.revision_date.clone();
+                            if remote_rev != local_rev {
+                                conflicts.push((
+                                    wallet.name.clone(),
+                                    local_rev.clone().unwrap_or_else(|| "(none)".to_string()),
+                                    remote_rev.unwrap_or_else(|| "(missing)".to_string()),
+                                ));
+                                continue;
+                            }
+                        }
+                        Err(e) => {
+                            let lower = e.to_lowercase();
+                            // 404-ish: item is gone server-side. Drop
+                            // the stale id and let the create branch
+                            // handle it on the next push.
+                            if lower.contains("not found") || lower.contains("404") {
+                                eprintln!(
+                                    "warning: BW item for {} is gone — will recreate on next push",
+                                    wallet.name
+                                );
+                                conn.execute(
+                                    "UPDATE wallets SET bw_item_id = NULL, bw_folder_id = NULL, bw_revision_date = NULL WHERE name = ?1",
+                                    [&wallet.name],
+                                )
+                                .ok();
+                                continue;
+                            }
+                            // Anything else (network, auth, transient):
+                            // refuse to overwrite blindly. Bubble the
+                            // error after the loop via the conflicts
+                            // list so the user sees it alongside any
+                            // other problems.
                             conflicts.push((
                                 wallet.name.clone(),
-                                local_rev.clone().unwrap_or_else(|| "(none)".to_string()),
-                                remote_rev.unwrap_or_else(|| "(unknown)".to_string()),
+                                "(verify failed)".to_string(),
+                                crate::util::map_bw_session_error(e),
                             ));
                             continue;
                         }
@@ -413,9 +455,14 @@ fn push_to_bitwarden(session: &str, force: bool) -> Result<(), String> {
                 }
                 let new_rev = bw::update_item(session, &id, &item)
                     .map_err(crate::util::map_bw_session_error)?;
+                // Refresh bw_folder_id too — owner change earlier in
+                // this function may have computed a new folder, and
+                // the bw edit endpoint moved the item server-side.
+                // Without this update, local thinks the item is in
+                // the old folder until the next pull.
                 conn.execute(
-                    "UPDATE wallets SET bw_revision_date = ?1 WHERE name = ?2",
-                    rusqlite::params![new_rev, wallet.name],
+                    "UPDATE wallets SET bw_revision_date = ?1, bw_folder_id = ?2 WHERE name = ?3",
+                    rusqlite::params![new_rev, folder_id, wallet.name],
                 )
                 .ok();
                 println!("  {} {}", "↻".yellow(), wallet.name);
@@ -444,15 +491,34 @@ fn push_to_bitwarden(session: &str, force: bool) -> Result<(), String> {
     }
 
     if !conflicts.is_empty() {
+        // Some wallets succeeded, some conflicted — be honest about
+        // both halves. Calling this "aborted" was misleading because
+        // every non-conflicting wallet has already been committed
+        // to BW with a fresh revision and marked synced locally.
         println!();
-        println!(
-            "{}",
-            "Push aborted — remote changed since last sync:".red().bold()
-        );
+        let pushed = created + updated;
+        if pushed > 0 {
+            println!(
+                "{}",
+                format!(
+                    "Partial push: {} succeeded, {} conflict{} need attention.",
+                    pushed,
+                    conflicts.len(),
+                    if conflicts.len() == 1 { "" } else { "s" }
+                )
+                .yellow()
+                .bold()
+            );
+        } else {
+            println!(
+                "{}",
+                "Push held — remote changed since last sync:".red().bold()
+            );
+        }
         for (name, local_rev, remote_rev) in &conflicts {
             println!("  {} {}", "✗".red(), name.cyan());
-            println!("    local revision : {}", local_rev.dimmed());
-            println!("    remote revision: {}", remote_rev.dimmed());
+            println!("    local : {}", local_rev.dimmed());
+            println!("    remote: {}", remote_rev.dimmed());
         }
         println!();
         return Err(

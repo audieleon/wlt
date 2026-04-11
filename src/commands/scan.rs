@@ -113,6 +113,16 @@ pub fn run(
         chains_for_wallet.sort_by_key(|c| c.id);
 
         if chains_for_wallet.is_empty() {
+            // Bitcoin wallets land here because the chain registry has
+            // no Bitcoin entries (yet). Surface a clear note instead of
+            // silently skipping so the user knows scan didn't run.
+            if family == ChainFamily::Bitcoin {
+                println!(
+                    "  {} {}",
+                    w.name.bold().cyan(),
+                    "(bitcoin scanning not yet implemented — skipped)".dimmed()
+                );
+            }
             continue;
         }
 
@@ -236,7 +246,19 @@ fn scan_one(
         .and_then(|(n, _)| n.and_then(|v| if v >= 0 { Some(v as u64) } else { None }));
 
     let result = match chain.family {
-        ChainFamily::Evm | ChainFamily::Bitcoin => {
+        // Bitcoin is in the type system but no Bitcoin chains are
+        // registered, and `eth_get_transaction_count` is not a
+        // Bitcoin RPC method anyway. If a Bitcoin chain is ever
+        // added to the registry, it'll need its own scan branch
+        // (mempool.space, blockstream, etc).
+        ChainFamily::Bitcoin => {
+            tx.commit().ok();
+            return Err(
+                "Bitcoin scanning is not yet implemented. Use a block explorer manually."
+                    .to_string(),
+            );
+        }
+        ChainFamily::Evm => {
             // Tier 1: nonce probe
             let new_nonce = rpc_client::eth_get_transaction_count(rpc_url, &wallet.address)?;
 
