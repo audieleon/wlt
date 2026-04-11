@@ -480,6 +480,51 @@ mod tests {
     }
 
     #[test]
+    fn rename_cascades_multiple_links() {
+        // Sanity check: the wallet_links UPDATE works on multiple
+        // rows for a single wallet, not just the one inserted by the
+        // standard helper. The SQL is the same for any row count, but
+        // a regression in the WHERE clause (e.g., adding a wrong AND)
+        // would silently leave some rows behind.
+        let conn = setup_test_db();
+        insert_wallet_with_children(&conn, "multi");
+        // Add two more links beyond the one the helper inserts.
+        conn.execute(
+            "INSERT INTO wallet_links (wallet_name, label, url, added)
+             VALUES ('multi', 'safe', 'https://app.safe.global/x', '2026-01-02')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO wallet_links (wallet_name, label, url, added)
+             VALUES ('multi', 'explorer', 'https://etherscan.io/y', '2026-01-03')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(count_with_name(&conn, "wallet_links", "multi"), 3);
+
+        rename_local(&conn, "multi", "renamed", None).unwrap();
+
+        assert_eq!(count_with_name(&conn, "wallet_links", "multi"), 0);
+        assert_eq!(count_with_name(&conn, "wallet_links", "renamed"), 3);
+
+        // Spot-check that the actual link rows are intact, not just
+        // the row count.
+        let labels: Vec<String> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT label FROM wallet_links WHERE wallet_name = 'renamed' ORDER BY label",
+                )
+                .unwrap();
+            stmt.query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .filter_map(|r| r.ok())
+                .collect()
+        };
+        assert_eq!(labels, vec!["dashboard", "explorer", "safe"]);
+    }
+
+    #[test]
     fn rename_preserves_unrelated_wallets() {
         let conn = setup_test_db();
         insert_wallet_with_children(&conn, "target");

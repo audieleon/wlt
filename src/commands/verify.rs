@@ -32,6 +32,11 @@ struct WalletSnapshot {
     status: String,
     origin: String,
     key_storage: String,
+    purpose: Option<String>,
+    /// Sorted list of (label, url) pairs for diff stability. Maps
+    /// don't impl PartialEq in a stable order, so we sort once at
+    /// construction time.
+    links: Vec<(String, String)>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -141,6 +146,16 @@ pub fn run() -> Result<(), String> {
                 .and_then(|l| l.username.clone())
                 .unwrap_or_default();
 
+            // Sort the parsed links by label so the resulting Vec
+            // matches the local-side ordering convention. Both sides
+            // sorted means PartialEq does the right set comparison.
+            let mut links_vec: Vec<(String, String)> = parsed
+                .links
+                .iter()
+                .map(|l| (l.label.clone(), l.url.clone()))
+                .collect();
+            links_vec.sort();
+
             bw_wallets.insert(
                 item.name,
                 WalletSnapshot {
@@ -152,6 +167,8 @@ pub fn run() -> Result<(), String> {
                     status: parsed.status.to_string(),
                     origin: parsed.origin.to_string(),
                     key_storage: parsed.key_storage.to_string(),
+                    purpose: parsed.purpose,
+                    links: links_vec,
                 },
             );
         }
@@ -332,7 +349,7 @@ fn load_local_wallets(conn: &Connection) -> Result<HashMap<String, WalletSnapsho
     let mut stmt = conn
         .prepare(
             "SELECT name, address, tier, wallet_type, chain_family,
-                    owner, status, origin, key_storage
+                    owner, status, origin, key_storage, purpose
              FROM wallets",
         )
         .map_err(|e| format!("Query error: {}", e))?;
@@ -349,14 +366,44 @@ fn load_local_wallets(conn: &Connection) -> Result<HashMap<String, WalletSnapsho
                     status: row.get(6)?,
                     origin: row.get(7)?,
                     key_storage: row.get(8)?,
+                    purpose: row.get(9)?,
+                    links: Vec::new(),
                 },
             ))
         })
         .map_err(|e| format!("Query error: {}", e))?;
-    let mut out = HashMap::new();
+    let mut out: HashMap<String, WalletSnapshot> = HashMap::new();
     for r in rows {
         let (name, snap) = r.map_err(|e| format!("Row error: {}", e))?;
         out.insert(name, snap);
+    }
+
+    // Pull links separately and attach them to each wallet's snapshot.
+    // Sorted by (label) so the resulting Vec<(String, String)> is in
+    // a deterministic order — needed for the PartialEq comparison
+    // against the BW-side snapshot to work as set equality.
+    let mut link_stmt = conn
+        .prepare("SELECT wallet_name, label, url FROM wallet_links ORDER BY wallet_name, label")
+        .map_err(|e| format!("Query error: {}", e))?;
+    let link_rows = link_stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(|e| format!("Query error: {}", e))?;
+    for r in link_rows {
+        let (wallet_name, label, url) = r.map_err(|e| format!("Row error: {}", e))?;
+        if let Some(snap) = out.get_mut(&wallet_name) {
+            snap.links.push((label, url));
+        }
+    }
+    // Already sorted by the SQL ORDER BY, but explicit sort makes the
+    // invariant local and obvious.
+    for snap in out.values_mut() {
+        snap.links.sort();
     }
     Ok(out)
 }
@@ -442,6 +489,29 @@ fn describe_diff(local: &WalletSnapshot, remote: &WalletSnapshot) -> String {
             "key_storage: {} → {}",
             local.key_storage, remote.key_storage
         ));
+    }
+    if local.purpose != remote.purpose {
+        parts.push(format!(
+            "purpose: {} → {}",
+            local.purpose.as_deref().unwrap_or("(none)"),
+            remote.purpose.as_deref().unwrap_or("(none)")
+        ));
+    }
+    if local.links != remote.links {
+        // Diff at the link level so the user sees which specific
+        // labels are out of sync, not just "links differ".
+        let local_set: std::collections::BTreeSet<&(String, String)> =
+            local.links.iter().collect();
+        let remote_set: std::collections::BTreeSet<&(String, String)> =
+            remote.links.iter().collect();
+        let local_only: Vec<_> = local_set.difference(&remote_set).collect();
+        let remote_only: Vec<_> = remote_set.difference(&local_set).collect();
+        for (label, url) in &local_only {
+            parts.push(format!("link local-only: {} = {}", label, url));
+        }
+        for (label, url) in &remote_only {
+            parts.push(format!("link bw-only:    {} = {}", label, url));
+        }
     }
     parts.join("\n")
 }

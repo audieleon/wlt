@@ -164,6 +164,8 @@ pub fn run(name: &str, force: bool, keep_remote: bool) -> Result<(), String> {
         .map_err(|e| format!("Failed to delete identities: {}", e))?;
     tx.execute("DELETE FROM wallet_activity WHERE wallet_name = ?1", [name])
         .map_err(|e| format!("Failed to delete activity: {}", e))?;
+    tx.execute("DELETE FROM wallet_links WHERE wallet_name = ?1", [name])
+        .map_err(|e| format!("Failed to delete links: {}", e))?;
     tx.execute("DELETE FROM wallets WHERE name = ?1", [name])
         .map_err(|e| format!("Failed to delete wallet: {}", e))?;
 

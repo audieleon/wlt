@@ -418,24 +418,57 @@ fn parse_identity(line: &str) -> Option<Identity> {
 
 /// Parse a [links] section line. Format:
 ///   <label> = <url> | <added-date>
-/// The added-date is optional in older format versions; if missing,
-/// today's date is used. Returns None if the line is malformed
-/// (silent drop matching how parse_signer / parse_identity behave).
+///
+/// Splits on the LAST '|' (rsplit_once), not the first, because URLs
+/// can legitimately contain '|' in query strings — splitting on the
+/// first '|' would truncate URLs like
+/// `https://example.com/x?a=1|b=2 | 2026-01-11` and silently drop
+/// everything after the first pipe.
+///
+/// Robustness layer: if the trailing segment after the last '|' doesn't
+/// parse as a YYYY-MM-DD date, OR if the leading segment doesn't look
+/// like a URL (no http:// or https:// prefix), we fall back to treating
+/// the entire rest as the URL with today's date. This handles three
+/// cases at once:
+///   1. URLs ending with `|something-not-a-date`
+///   2. URLs ending with `|2026-01-01` that ARE the URL (rare but
+///      possible — the leading-prefix check disambiguates)
+///   3. Legacy format with no date suffix at all
+///
+/// Returns None if the line is malformed beyond recovery (no `=`,
+/// empty label, empty URL).
 fn parse_link(line: &str) -> Option<crate::model::Link> {
     let (label, rest) = line.split_once('=')?;
     let label = label.trim().to_string();
     if label.is_empty() {
         return None;
     }
-    let parts: Vec<&str> = rest.splitn(2, '|').map(|s| s.trim()).collect();
-    let url = parts.first()?.to_string();
+    let rest = rest.trim();
+
+    let (url, added) = match rest.rsplit_once('|') {
+        Some((leading, trailing)) => {
+            let leading = leading.trim();
+            let trailing = trailing.trim();
+            // Two requirements for the rsplit to be valid:
+            //   - the leading segment looks like a URL (we accept any
+            //     http:// or https:// prefix), AND
+            //   - the trailing segment parses as a date.
+            // If either fails, treat the whole rest as the URL.
+            let parsed_date = NaiveDate::parse_from_str(trailing, "%Y-%m-%d").ok();
+            let leading_is_url =
+                leading.starts_with("http://") || leading.starts_with("https://");
+            if let (Some(date), true) = (parsed_date, leading_is_url) {
+                (leading.to_string(), date)
+            } else {
+                (rest.to_string(), chrono::Local::now().date_naive())
+            }
+        }
+        None => (rest.to_string(), chrono::Local::now().date_naive()),
+    };
+
     if url.is_empty() {
         return None;
     }
-    let added = parts
-        .get(1)
-        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
-        .unwrap_or_else(|| chrono::Local::now().date_naive());
     Some(crate::model::Link { label, url, added })
 }
 
@@ -1310,5 +1343,160 @@ mod tests {
         // covers the main format path.
         let kp = crate::chain::sol::generate_raw();
         assert!(kp.address.starts_with(|c: char| c.is_ascii_alphanumeric()));
+    }
+
+    // ── purpose + links round-trip coverage ────────────────────────
+    //
+    // The purpose and links fields were added in schema v6 (commit
+    // c276a37). The bulk-update of existing test fixtures filled them
+    // with default empty values, so existing tests pass with both
+    // fields unset. These tests explicitly populate the fields and
+    // assert they survive a serialize → parse round-trip.
+
+    #[test]
+    fn purpose_round_trips() {
+        let mut wallet = sample_wallet();
+        wallet.purpose = Some("Degen DeFi - rocket pool node operator".to_string());
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+        assert_eq!(
+            parsed.purpose.as_deref(),
+            Some("Degen DeFi - rocket pool node operator")
+        );
+    }
+
+    #[test]
+    fn purpose_with_special_chars_round_trips() {
+        // Newlines and tabs in purpose go through escape_text on
+        // serialize and unescape_text on parse. Verify the contract.
+        let mut wallet = sample_wallet();
+        wallet.purpose = Some("line one\nline two\twith tab".to_string());
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+        assert_eq!(
+            parsed.purpose.as_deref(),
+            Some("line one\nline two\twith tab")
+        );
+    }
+
+    #[test]
+    fn links_round_trip_simple() {
+        let mut wallet = sample_wallet();
+        wallet.links = vec![
+            Link {
+                label: "dashboard".to_string(),
+                url: "https://rocketpool.net/dashboard".to_string(),
+                added: NaiveDate::from_ymd_opt(2026, 4, 11).unwrap(),
+            },
+            Link {
+                label: "explorer".to_string(),
+                url: "https://etherscan.io/address/0xabc".to_string(),
+                added: NaiveDate::from_ymd_opt(2026, 4, 11).unwrap(),
+            },
+        ];
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+
+        assert_eq!(parsed.links.len(), 2);
+        assert_eq!(parsed.links[0].label, "dashboard");
+        assert_eq!(parsed.links[0].url, "https://rocketpool.net/dashboard");
+        assert_eq!(
+            parsed.links[0].added,
+            NaiveDate::from_ymd_opt(2026, 4, 11).unwrap()
+        );
+        assert_eq!(parsed.links[1].label, "explorer");
+        assert_eq!(parsed.links[1].url, "https://etherscan.io/address/0xabc");
+    }
+
+    #[test]
+    fn link_with_pipe_in_url_round_trips() {
+        // Regression test for the parse_link rsplit_once fix. URLs
+        // with `|` in query strings used to be silently truncated
+        // because parse_link was using splitn(2, '|') which split
+        // on the first pipe. Splitting from the right handles this
+        // because the date suffix is unambiguous and the leading
+        // segment is validated as a URL by prefix.
+        let mut wallet = sample_wallet();
+        wallet.links = vec![Link {
+            label: "weird".to_string(),
+            url: "https://example.com/x?a=1|b=2|c=3".to_string(),
+            added: NaiveDate::from_ymd_opt(2026, 4, 11).unwrap(),
+        }];
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+
+        assert_eq!(parsed.links.len(), 1);
+        assert_eq!(
+            parsed.links[0].url,
+            "https://example.com/x?a=1|b=2|c=3",
+            "URL with pipes must round-trip without truncation"
+        );
+        assert_eq!(
+            parsed.links[0].added,
+            NaiveDate::from_ymd_opt(2026, 4, 11).unwrap()
+        );
+    }
+
+    #[test]
+    fn link_without_date_suffix_loads_with_today() {
+        // Legacy / hand-edited format with just `label = url`. The
+        // parser should accept this and use today as the added date.
+        let parsed = parse_link("dashboard = https://example.com").expect("should parse");
+        assert_eq!(parsed.label, "dashboard");
+        assert_eq!(parsed.url, "https://example.com");
+        // Don't assert the exact date, just that it's today (the test
+        // could run across midnight in pathological cases, but the
+        // wallclock dependency is the same as elsewhere in the code).
+        assert_eq!(parsed.added, chrono::Local::now().date_naive());
+    }
+
+    #[test]
+    fn link_with_garbage_after_pipe_treats_whole_rest_as_url() {
+        // If the trailing segment after the last `|` doesn't parse as
+        // a date, parse_link falls back to treating the whole rest as
+        // the URL with today's date. This handles edge cases where the
+        // user manually edits BW notes and writes weird suffixes.
+        let parsed = parse_link("dashboard = https://example.com/x | not-a-date")
+            .expect("should parse");
+        assert_eq!(parsed.label, "dashboard");
+        // The whole rest is preserved as the URL since "not-a-date"
+        // didn't parse and the prefix check held the leading segment.
+        assert_eq!(parsed.url, "https://example.com/x | not-a-date");
+    }
+
+    #[test]
+    fn link_returns_none_for_malformed_input() {
+        assert!(parse_link("no equals sign here").is_none());
+        assert!(parse_link("= https://example.com | 2026-01-01").is_none());
+        assert!(parse_link("label = ").is_none());
+    }
+
+    #[test]
+    fn purpose_and_links_round_trip_together() {
+        // End-to-end check that a wallet with BOTH new fields populated
+        // serializes and parses without losing or mangling either.
+        let mut wallet = sample_wallet();
+        wallet.purpose = Some("Degen DeFi".to_string());
+        wallet.links = vec![
+            Link {
+                label: "dashboard".to_string(),
+                url: "https://rocketpool.net/dashboard".to_string(),
+                added: NaiveDate::from_ymd_opt(2026, 4, 11).unwrap(),
+            },
+            Link {
+                label: "rescue".to_string(),
+                url: "https://rescuenode.com/x?id=abc|def".to_string(),
+                added: NaiveDate::from_ymd_opt(2026, 4, 11).unwrap(),
+            },
+        ];
+        let notes = to_bitwarden_notes(&wallet);
+        let parsed = from_bitwarden_notes(&notes).expect("should parse");
+
+        assert_eq!(parsed.purpose.as_deref(), Some("Degen DeFi"));
+        assert_eq!(parsed.links.len(), 2);
+        assert_eq!(parsed.links[0].label, "dashboard");
+        assert_eq!(parsed.links[0].url, "https://rocketpool.net/dashboard");
+        assert_eq!(parsed.links[1].label, "rescue");
+        assert_eq!(parsed.links[1].url, "https://rescuenode.com/x?id=abc|def");
     }
 }
