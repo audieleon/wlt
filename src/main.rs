@@ -459,6 +459,15 @@ enum KeyAction {
         /// Specific wallet name (default: all)
         name: Option<String>,
     },
+    /// Scan a seed phrase's derivation paths to check if a target
+    /// address is derivable from it. Critical safety check: if a
+    /// compromised seed can derive your active wallets, those wallets
+    /// are also compromised. Reads the seed from stdin.
+    Scan {
+        /// The address to search for (0x-prefixed, 42 chars)
+        #[arg(long)]
+        target: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -817,6 +826,7 @@ fn main() {
                     KeyAction::Import => commands::key::import(),
                     KeyAction::Store { name } => commands::key::store(&name),
                     KeyAction::Check { name } => commands::key::check(name),
+                    KeyAction::Scan { target } => commands::key::scan(&target),
                 };
                 if let Err(e) = result {
                     eprintln!("Error: {}", e);

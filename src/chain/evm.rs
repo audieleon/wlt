@@ -123,6 +123,25 @@ pub fn from_mnemonic(phrase: &str) -> Result<EvmWalletWithSeed, String> {
     })
 }
 
+/// Derive the address at a specific BIP-44 derivation path from a
+/// seed. Used by `wlt key scan` to check whether a target address
+/// appears anywhere on a seed's derivation tree.
+///
+/// The path string must be a valid BIP-32 path like `m/44'/60'/0'/0/0`.
+/// Only the address is returned — the private key is derived internally
+/// but never exposed, and the intermediate bytes are zeroized.
+pub fn address_at_path(seed: &[u8; 64], path_str: &str) -> Result<String, String> {
+    let path: DerivationPath = path_str
+        .parse()
+        .map_err(|e| format!("Invalid derivation path '{}': {}", path_str, e))?;
+    let child_xprv = bip32::XPrv::derive_from_path(seed, &path)
+        .map_err(|e| format!("Derivation failed: {}", e))?;
+    let key_bytes: Zeroizing<[u8; 32]> = Zeroizing::new(child_xprv.private_key().to_bytes().into());
+    let signing_key = SigningKey::from_bytes((&*key_bytes).into())
+        .map_err(|e| format!("Invalid derived key: {}", e))?;
+    Ok(address_from_signing_key(&signing_key))
+}
+
 /// Derive an EVM keypair from an existing private key (hex string).
 /// Accepts with or without 0x prefix.
 ///

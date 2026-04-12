@@ -684,3 +684,139 @@ fn is_concerning(tier: &str, status: &str, key_storage: &str, seed_ref: &Option<
 fn addresses_match(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
+
+/// `wlt key scan --target <address>` — check whether a target address
+/// is derivable from a seed phrase at any of the common BIP-44
+/// derivation paths.
+///
+/// Reads the seed phrase from stdin (same security model as import).
+/// Derives addresses at:
+///   - Accounts 0-99, index 0: m/44'/60'/N'/0/0  (MetaMask pattern)
+///   - Account 0, indices 0-19: m/44'/60'/0'/0/N  (some wallets)
+///
+/// If the target address matches ANY derived address, reports the
+/// exact path. This is a critical safety check: if a compromised
+/// seed can derive your active wallets, those wallets are also
+/// compromised.
+pub fn scan(target: &str) -> Result<(), String> {
+    use bip39::Mnemonic;
+
+    println!("{}", "wlt key scan".bold());
+    println!();
+    println!(
+        "{}",
+        "Checks if a target address is derivable from a seed phrase.".dimmed()
+    );
+    println!(
+        "{}",
+        "Scans 120 BIP-44 derivation paths (accounts 0-99, indices 0-19).".dimmed()
+    );
+    println!();
+    println!("Target: {}", target.cyan());
+    println!();
+
+    // Validate target looks like an EVM address.
+    if !target.starts_with("0x") || target.len() != 42 {
+        return Err(format!(
+            "Target must be a 42-char EVM address (0x + 40 hex), got '{}'",
+            target
+        ));
+    }
+
+    // Read seed phrase from stdin.
+    println!(
+        "{}",
+        "Paste the seed phrase (12 or 24 words), then press Enter:".bold()
+    );
+    print!("> ");
+    io::stdout().flush().ok();
+
+    let stdin = io::stdin();
+    let mut line = String::new();
+    let read_result = stdin.lock().read_line(&mut line);
+    let mut phrase = line.trim().to_string();
+    line.zeroize();
+    read_result.map_err(|e| format!("Failed to read input: {}", e))?;
+
+    // Parse and derive the seed. Zeroize phrase immediately after.
+    let mnemonic =
+        Mnemonic::parse(phrase.trim()).map_err(|e| format!("Invalid mnemonic: {}", e))?;
+    phrase.zeroize();
+    let seed: zeroize::Zeroizing<[u8; 64]> = zeroize::Zeroizing::new(mnemonic.to_seed(""));
+
+    println!();
+    println!("{}", "Scanning derivation paths...".dimmed());
+
+    let mut matches: Vec<(String, String)> = Vec::new();
+    let mut scanned = 0;
+
+    // MetaMask pattern: increment account, index stays 0.
+    // m/44'/60'/0'/0/0, m/44'/60'/1'/0/0, ..., m/44'/60'/99'/0/0
+    for account in 0..100u32 {
+        let path = format!("m/44'/60'/{}'/0/0", account);
+        match evm::address_at_path(&seed, &path) {
+            Ok(addr) => {
+                scanned += 1;
+                if addresses_match(&addr, target) {
+                    matches.push((path, addr));
+                }
+            }
+            Err(_) => continue,
+        }
+    }
+
+    // Index pattern: account stays 0, increment index.
+    // m/44'/60'/0'/0/0 (already checked above), m/44'/60'/0'/0/1, ..., m/44'/60'/0'/0/19
+    for index in 1..20u32 {
+        let path = format!("m/44'/60'/0'/0/{}", index);
+        match evm::address_at_path(&seed, &path) {
+            Ok(addr) => {
+                scanned += 1;
+                if addresses_match(&addr, target) {
+                    matches.push((path, addr));
+                }
+            }
+            Err(_) => continue,
+        }
+    }
+
+    println!("  {} paths scanned", scanned);
+    println!();
+
+    if matches.is_empty() {
+        println!(
+            "{} {} is NOT derivable from this seed phrase",
+            "✓".green().bold(),
+            target.cyan()
+        );
+        println!("{}", "  (checked accounts 0-99 and indices 0-19)".dimmed());
+        Ok(())
+    } else {
+        println!(
+            "{}",
+            "⚠ MATCH FOUND — this address IS derivable from the seed:"
+                .red()
+                .bold()
+        );
+        for (path, addr) in &matches {
+            println!("  {} → {}", path.yellow(), addr.cyan());
+        }
+        println!();
+        println!(
+            "{}",
+            "If this seed is compromised, this address is ALSO compromised."
+                .red()
+                .bold()
+        );
+        println!(
+            "{}",
+            "Move any funds and revoke any approvals immediately.".red()
+        );
+        Err(format!(
+            "Target address {} is derivable from the provided seed at {} path{}",
+            target,
+            matches.len(),
+            if matches.len() == 1 { "" } else { "s" }
+        ))
+    }
+}
