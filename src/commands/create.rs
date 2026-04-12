@@ -301,7 +301,7 @@ pub fn run(
         device.as_deref(),
         bw_ids.as_ref(),
     ) {
-        if let Some((id, _)) = &bw_ids {
+        if let Some((id, _, _)) = &bw_ids {
             eprintln!(
                 "warning: Bitwarden item written but local INSERT failed: {}\n\
                  BW item id: {} — run `wlt sync --pull --force` to reconcile.",
@@ -333,17 +333,23 @@ fn save_wallet_to_db(
     wallet: &Wallet,
     _software: Option<&str>,
     _device: Option<&str>,
-    bw_ids: Option<&(String, String)>,
+    bw_ids: Option<&(String, String, Option<String>)>,
 ) -> Result<(), String> {
     let conn = crate::util::db()?;
     let now = Local::now().to_rfc3339();
 
     // If BW already has the item (P1 reorder), bake bw_item_id,
-    // bw_folder_id, and last_pushed_at into the INSERT so the wallet
-    // starts in synced state and dirty tracking doesn't lie about it.
-    let (bw_item_id, bw_folder_id, last_pushed_at) = match bw_ids {
-        Some((id, folder)) => (Some(id.as_str()), Some(folder.as_str()), Some(now.as_str())),
-        None => (None, None, None),
+    // bw_folder_id, bw_revision_date, and last_pushed_at into the INSERT
+    // so the wallet starts in synced state and dirty tracking + conflict
+    // detection don't lie about it on the next sync --push.
+    let (bw_item_id, bw_folder_id, bw_rev, last_pushed_at) = match bw_ids {
+        Some((id, folder, rev)) => (
+            Some(id.as_str()),
+            Some(folder.as_str()),
+            rev.as_deref(),
+            Some(now.as_str()),
+        ),
+        None => (None, None, None, None),
     };
 
     conn.execute(
@@ -351,10 +357,10 @@ fn save_wallet_to_db(
             name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
             address, owner, status, origin, key_storage, threshold,
             created, last_audit, seed_ref, env_var, accept_risk, tags, updated_at,
-            bw_item_id, bw_folder_id, last_pushed_at
+            bw_item_id, bw_folder_id, bw_revision_date, last_pushed_at
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
+            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23
         )",
         rusqlite::params![
             wallet.name,
@@ -384,6 +390,7 @@ fn save_wallet_to_db(
             now,
             bw_item_id,
             bw_folder_id,
+            bw_rev,
             last_pushed_at,
         ],
     )

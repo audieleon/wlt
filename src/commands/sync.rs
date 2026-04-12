@@ -767,7 +767,7 @@ fn build_bw_item_with_key(
 pub fn push_wallet_with_key(
     wallet: &Wallet,
     private_key: String,
-) -> Result<(String, String), String> {
+) -> Result<(String, String, Option<String>), String> {
     // Hold a process-wide write lock for the duration of any BW write
     // so two `wlt` invocations on the same DB can't both be writing
     // to BW at the same time and racing on item creation.
@@ -811,31 +811,32 @@ pub fn push_wallet_with_key(
     // from the response and stored, so subsequent pushes via regular
     // `wlt sync` use compare-and-swap normally.
     let item = build_bw_item_with_key(wallet, &folder_id, Some(private_key));
-    let bw_item_id: String = match bw::list_items(&session, &folder_id) {
-        Ok(items) => {
-            if let Some(existing) = items.into_iter().find(|i| i.name == wallet.name) {
-                if let Some(id) = existing.id {
-                    bw::update_item(&session, &id, &item)
-                        .map_err(crate::util::map_bw_session_error)?;
-                    id
+    let (bw_item_id, bw_revision_date): (String, Option<String>) =
+        match bw::list_items(&session, &folder_id) {
+            Ok(items) => {
+                if let Some(existing) = items.into_iter().find(|i| i.name == wallet.name) {
+                    if let Some(id) = existing.id {
+                        let rev = bw::update_item(&session, &id, &item)
+                            .map_err(crate::util::map_bw_session_error)?;
+                        (id, rev)
+                    } else {
+                        let (new_id, rev) = bw::create_item(&session, &item)
+                            .map_err(crate::util::map_bw_session_error)?;
+                        (new_id, rev)
+                    }
                 } else {
-                    let (new_id, _rev) = bw::create_item(&session, &item)
+                    let (new_id, rev) = bw::create_item(&session, &item)
                         .map_err(crate::util::map_bw_session_error)?;
-                    new_id
+                    (new_id, rev)
                 }
-            } else {
-                let (new_id, _rev) =
-                    bw::create_item(&session, &item).map_err(crate::util::map_bw_session_error)?;
-                new_id
             }
-        }
-        Err(e) => return Err(crate::util::map_bw_session_error(e)),
-    };
+            Err(e) => return Err(crate::util::map_bw_session_error(e)),
+        };
 
     // Trigger remote sync so other devices see the new item
     bw::sync_vault(&session).ok();
 
-    Ok((bw_item_id, folder_id))
+    Ok((bw_item_id, folder_id, bw_revision_date))
 }
 
 fn explorer_uri(chain: &ChainFamily, address: &str) -> Option<String> {

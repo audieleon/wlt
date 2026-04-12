@@ -146,7 +146,7 @@ pub fn run(name: &str) -> Result<(), String> {
     let now = Local::now().to_rfc3339();
     let today_str = today.to_string();
 
-    let bw_ids: Option<(String, String)> = if key_storage == KeyStorage::Bitwarden {
+    let bw_ids: Option<(String, String, Option<String>)> = if key_storage == KeyStorage::Bitwarden {
         use crate::model::{ChainFamily, Origin, Status, WalletType};
         let transient = crate::model::Wallet {
             name: new_name.clone(),
@@ -208,9 +208,14 @@ pub fn run(name: &str) -> Result<(), String> {
         .unchecked_transaction()
         .map_err(|e| format!("Failed to begin replace transaction: {}", e))?;
 
-    let (bw_item_id_param, bw_folder_id_param, last_pushed_param) = match &bw_ids {
-        Some((id, folder)) => (Some(id.as_str()), Some(folder.as_str()), Some(now.as_str())),
-        None => (None, None, None),
+    let (bw_item_id_param, bw_folder_id_param, bw_rev_param, last_pushed_param) = match &bw_ids {
+        Some((id, folder, rev)) => (
+            Some(id.as_str()),
+            Some(folder.as_str()),
+            rev.as_deref(),
+            Some(now.as_str()),
+        ),
+        None => (None, None, None, None),
     };
 
     if let Err(e) = tx.execute(
@@ -218,10 +223,10 @@ pub fn run(name: &str) -> Result<(), String> {
             name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
             address, owner, status, origin, key_storage, threshold,
             created, last_audit, seed_ref, env_var, accept_risk, tags, updated_at,
-            bw_item_id, bw_folder_id, last_pushed_at
+            bw_item_id, bw_folder_id, bw_revision_date, last_pushed_at
         ) VALUES (
             ?1, ?2, 'eoa', 'evm', '', '', ?3, ?4, 'active', 'created', ?5, NULL,
-            ?6, ?6, ?7, ?8, NULL, ?9, ?10, ?11, ?12, ?13
+            ?6, ?6, ?7, ?8, NULL, ?9, ?10, ?11, ?12, ?13, ?14
         )",
         rusqlite::params![
             new_name,
@@ -236,10 +241,11 @@ pub fn run(name: &str) -> Result<(), String> {
             now,
             bw_item_id_param,
             bw_folder_id_param,
+            bw_rev_param,
             last_pushed_param,
         ],
     ) {
-        if let Some((id, _)) = &bw_ids {
+        if let Some((id, _, _)) = &bw_ids {
             eprintln!(
                 "warning: BW item written but local INSERT failed: {}\n\
                  BW item id: {} — run `wlt sync --pull --force` to reconcile.",

@@ -219,9 +219,14 @@ pub fn import() -> Result<(), String> {
     let wallet_owner = owner.clone();
     let tier_str = tier.to_string();
     let key_str = key_storage.to_string();
-    let (bw_item_id_param, bw_folder_id_param, last_pushed_param) = match &bw_ids {
-        Some((id, folder)) => (Some(id.as_str()), Some(folder.as_str()), Some(now.as_str())),
-        None => (None, None, None),
+    let (bw_item_id_param, bw_folder_id_param, bw_rev_param, last_pushed_param) = match &bw_ids {
+        Some((id, folder, rev)) => (
+            Some(id.as_str()),
+            Some(folder.as_str()),
+            rev.as_deref(),
+            Some(now.as_str()),
+        ),
+        None => (None, None, None, None),
     };
 
     if let Err(e) = conn.execute(
@@ -229,10 +234,10 @@ pub fn import() -> Result<(), String> {
             name, tier, wallet_type, chain_family, chains_deployed, chains_planned,
             address, owner, status, origin, key_storage, threshold,
             created, last_audit, seed_ref, env_var, accept_risk, tags, updated_at,
-            bw_item_id, bw_folder_id, last_pushed_at
+            bw_item_id, bw_folder_id, bw_revision_date, last_pushed_at
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
+            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23
         )",
         rusqlite::params![
             wallet_name,
@@ -256,10 +261,11 @@ pub fn import() -> Result<(), String> {
             now,
             bw_item_id_param,
             bw_folder_id_param,
+            bw_rev_param,
             last_pushed_param,
         ],
     ) {
-        if let Some((id, _)) = &bw_ids {
+        if let Some((id, _, _)) = &bw_ids {
             eprintln!(
                 "warning: Bitwarden item written but local INSERT failed: {}\n\
                  BW item id: {} — run `wlt sync --pull --force` to reconcile.",
@@ -454,7 +460,7 @@ pub fn store(name: &str) -> Result<(), String> {
         crate::commands::sync::push_wallet_with_key(&wallet_for_push, private_key.clone());
     let mut private_key = private_key;
     private_key.zeroize();
-    let (bw_item_id, bw_folder_id) =
+    let (bw_item_id, bw_folder_id, bw_revision_date) =
         push_result.map_err(|e| format!("Failed to push key to Bitwarden: {}", e))?;
 
     // BW now has the key durably. Update the local flag and IDs and
@@ -467,9 +473,10 @@ pub fn store(name: &str) -> Result<(), String> {
                 updated_at = ?1,
                 last_pushed_at = ?1,
                 bw_item_id = ?2,
-                bw_folder_id = ?3
-          WHERE name = ?4",
-        rusqlite::params![now, bw_item_id, bw_folder_id, name],
+                bw_folder_id = ?3,
+                bw_revision_date = ?4
+          WHERE name = ?5",
+        rusqlite::params![now, bw_item_id, bw_folder_id, bw_revision_date, name],
     ) {
         eprintln!(
             "warning: BW item written but local UPDATE failed: {}\n\
