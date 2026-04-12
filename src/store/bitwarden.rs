@@ -47,14 +47,14 @@ pub struct BwItem {
     pub revision_date: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BwLogin {
     pub username: Option<String>,
     pub password: Option<String>,
     pub uris: Option<Vec<BwUri>>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BwUri {
     pub uri: String,
 }

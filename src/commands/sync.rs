@@ -382,8 +382,9 @@ fn push_to_bitwarden(session: &str, force: bool) -> Result<(), String> {
             id
         };
 
-        // Build the BwItem
-        let item = build_bw_item(wallet, &folder_id);
+        // Build the BwItem. Mutable because the password-preservation
+        // step below may patch in the existing key from BW.
+        let mut item = build_bw_item(wallet, &folder_id);
 
         // Check existing item id and the revision we last saw locally.
         let (existing_id, local_rev): (Option<String>, Option<String>) = conn
@@ -396,22 +397,25 @@ fn push_to_bitwarden(session: &str, force: bool) -> Result<(), String> {
 
         match existing_id {
             Some(id) if !id.is_empty() => {
-                // Compare-and-swap: fetch the current BW revision and
-                // bail if it has moved on since we last saw it.
+                // ALWAYS fetch the existing BW item before updating.
+                // This serves two purposes:
                 //
-                // Distinguish error classes from get_item:
-                //   - Ok(remote): compare revision_date
-                //   - 404 / item-gone: treat as "no conflict, recreate"
-                //   - other errors (network, auth): refuse to push
-                //     blindly; surface the error so we don't overwrite
-                //     a remote we couldn't verify.
-                if !force {
-                    match bw::get_item(session, &id) {
-                        Ok(remote) => {
-                            // If remote has no revision_date, we can't
-                            // compare. Treat that as a conflict and let
-                            // the user reconcile manually rather than
-                            // silently overwriting.
+                // 1. Compare-and-swap conflict detection (when !force):
+                //    check the revision_date and bail if it has moved.
+                //
+                // 2. Password preservation: the regular push builds
+                //    the BW item via build_bw_item which sets password
+                //    to None (the push path doesn't have the key). If
+                //    we send password=None to `bw edit item`, it ERASES
+                //    any private key previously stored by key store /
+                //    key import. We must carry the existing password
+                //    through to the update payload.
+                //
+                // The get_item call happens once and serves both needs.
+                match bw::get_item(session, &id) {
+                    Ok(remote) => {
+                        // Conflict detection (skip when --force).
+                        if !force {
                             let remote_rev = remote.revision_date.clone();
                             if remote_rev != local_rev {
                                 conflicts.push((
@@ -422,37 +426,48 @@ fn push_to_bitwarden(session: &str, force: bool) -> Result<(), String> {
                                 continue;
                             }
                         }
-                        Err(e) => {
-                            let lower = e.to_lowercase();
-                            // 404-ish: item is gone server-side. Drop
-                            // the stale id and let the create branch
-                            // handle it on the next push.
-                            if lower.contains("not found") || lower.contains("404") {
-                                eprintln!(
-                                    "warning: BW item for {} is gone — will recreate on next push",
-                                    wallet.name
-                                );
-                                conn.execute(
-                                    "UPDATE wallets SET bw_item_id = NULL, bw_folder_id = NULL, bw_revision_date = NULL WHERE name = ?1",
-                                    [&wallet.name],
-                                )
-                                .ok();
-                                continue;
+
+                        // Preserve the existing password so sync --push
+                        // doesn't destroy private keys stored by
+                        // key store / key import.
+                        if let Some(ref existing_login) = remote.login {
+                            if let Some(ref l) = item.login {
+                                if l.password.is_none() && existing_login.password.is_some() {
+                                    let mut patched = l.clone();
+                                    patched.password = existing_login.password.clone();
+                                    item.login = Some(patched);
+                                }
                             }
-                            // Anything else (network, auth, transient):
-                            // refuse to overwrite blindly. Bubble the
-                            // error after the loop via the conflicts
-                            // list so the user sees it alongside any
-                            // other problems.
-                            conflicts.push((
-                                wallet.name.clone(),
-                                "(verify failed)".to_string(),
-                                crate::util::map_bw_session_error(e),
-                            ));
-                            continue;
                         }
                     }
+                    Err(e) => {
+                        let lower = e.to_lowercase();
+                        // 404-ish: item is gone server-side. Drop
+                        // the stale id and let the create branch
+                        // handle it on the next push.
+                        if lower.contains("not found") || lower.contains("404") {
+                            eprintln!(
+                                "warning: BW item for {} is gone — will recreate on next push",
+                                wallet.name
+                            );
+                            conn.execute(
+                                "UPDATE wallets SET bw_item_id = NULL, bw_folder_id = NULL, bw_revision_date = NULL WHERE name = ?1",
+                                [&wallet.name],
+                            )
+                            .ok();
+                            continue;
+                        }
+                        // Anything else (network, auth, transient):
+                        // refuse to overwrite blindly.
+                        conflicts.push((
+                            wallet.name.clone(),
+                            "(verify failed)".to_string(),
+                            crate::util::map_bw_session_error(e),
+                        ));
+                        continue;
+                    }
                 }
+
                 let new_rev = bw::update_item(session, &id, &item)
                     .map_err(crate::util::map_bw_session_error)?;
                 // Refresh bw_folder_id too — owner change earlier in
