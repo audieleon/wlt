@@ -359,3 +359,27 @@ mod tests {
         .is_err());
     }
 }
+
+#[cfg(test)]
+mod scan_test {
+    use super::*;
+
+    #[test]
+    fn address_at_path_matches_from_mnemonic() {
+        let mnemonic_str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+        let mnemonic = bip39::Mnemonic::parse(mnemonic_str).unwrap();
+        let seed = mnemonic.to_seed("");
+
+        // from_mnemonic produces this address (verified in the MetaMask test)
+        let wallet = from_mnemonic(mnemonic_str).unwrap();
+
+        // address_at_path at the SAME default path should match
+        let scanned = address_at_path(&seed, "m/44'/60'/0'/0/0").unwrap();
+
+        assert_eq!(
+            wallet.address.to_lowercase(),
+            scanned.to_lowercase(),
+            "address_at_path and from_mnemonic must agree on the same seed + path"
+        );
+    }
+}

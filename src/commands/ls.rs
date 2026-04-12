@@ -197,6 +197,9 @@ fn print_table(owner: &str, wallets: &[&WalletRow]) {
             "software" => Cell::new("sw"),
             "device" => Cell::new("hw").fg(Color::Cyan),
             "seed-only" => Cell::new("seed"),
+            "none" if w.wallet_type == "safe" || w.wallet_type == "squads" => {
+                Cell::new("safe").fg(Color::Magenta)
+            }
             "none" => Cell::new("—").add_attribute(Attribute::Dim),
             _ => Cell::new("?"),
         };
