@@ -33,21 +33,48 @@ pub fn import() -> Result<(), String> {
     );
     println!();
 
-    // Step 1: What kind of input?
-    let kind = prompt::ask_choice(
-        "What are you importing?",
-        &[
-            "BIP-39 seed phrase (12 or 24 words)",
-            "Raw private key (hex)",
-        ],
+    // Step 1: Which chain family?
+    let chain_choice = prompt::ask_choice(
+        "Chain family",
+        &["EVM (Ethereum, Base, etc.)", "Solana"],
         Some(0),
     );
+    let is_solana = chain_choice.contains("Solana");
 
-    // Step 2: Read secret from stdin
-    let (mut address, mut private_key, mut mnemonic) = match kind.as_str() {
-        "BIP-39 seed phrase (12 or 24 words)" => read_seed_and_derive()?,
-        "Raw private key (hex)" => read_key_and_derive()?,
-        _ => unreachable!(),
+    // Step 2: What kind of input?
+    let kind = if is_solana {
+        prompt::ask_choice(
+            "What are you importing?",
+            &[
+                "BIP-39 seed phrase (12 or 24 words)",
+                "Raw private key (base58)",
+            ],
+            Some(0),
+        )
+    } else {
+        prompt::ask_choice(
+            "What are you importing?",
+            &[
+                "BIP-39 seed phrase (12 or 24 words)",
+                "Raw private key (hex)",
+            ],
+            Some(0),
+        )
+    };
+
+    // Step 3: Read secret from stdin
+    let (mut address, mut private_key, mut mnemonic) = if is_solana {
+        match kind.as_str() {
+            "BIP-39 seed phrase (12 or 24 words)" => read_sol_seed_and_derive()?,
+            "Raw private key (base58)" => read_sol_key_and_derive()?,
+            _ => unreachable!(),
+        }
+    } else {
+        match kind.as_str() {
+            "BIP-39 seed phrase (12 or 24 words)" => read_seed_and_derive()?,
+            "Raw private key (hex)" => read_key_and_derive()?,
+            _ => unreachable!(),
+        }
     };
 
     println!();
@@ -166,7 +193,11 @@ pub fn import() -> Result<(), String> {
             name: name.clone(),
             tier,
             wallet_type: WalletType::Eoa,
-            chain_family: ChainFamily::Evm,
+            chain_family: if is_solana {
+                ChainFamily::Solana
+            } else {
+                ChainFamily::Evm
+            },
             chains_deployed: Vec::new(),
             chains_planned: Vec::new(),
             address: address.clone(),
@@ -243,7 +274,7 @@ pub fn import() -> Result<(), String> {
             wallet_name,
             tier_str,
             "eoa",
-            "evm",
+            if is_solana { "solana" } else { "evm" },
             "",
             "",
             wallet_addr,
@@ -358,6 +389,62 @@ fn read_key_and_derive() -> Result<(String, String, Option<String>), String> {
     // from_private_key may fail; wipe hex_str regardless of outcome.
     let keypair_result = evm::from_private_key(&hex_str);
     hex_str.zeroize();
+    let mut keypair = keypair_result?;
+    let address = keypair.address.clone();
+    let private_key = keypair.private_key.clone();
+
+    keypair.private_key.zeroize();
+
+    Ok((address, private_key, None))
+}
+
+fn read_sol_seed_and_derive() -> Result<(String, String, Option<String>), String> {
+    println!();
+    println!(
+        "{}",
+        "Paste seed phrase (12 or 24 words, space-separated), then press Enter:".bold()
+    );
+    print!("> ");
+    io::stdout().flush().ok();
+
+    let stdin = io::stdin();
+    let mut line = String::new();
+    let read_result = stdin.lock().read_line(&mut line);
+    let mut phrase = line.trim().to_string();
+    line.zeroize();
+    read_result.map_err(|e| format!("Failed to read input: {}", e))?;
+
+    let wallet_result = crate::chain::sol::from_mnemonic(&phrase);
+    phrase.zeroize();
+    let mut wallet = wallet_result?;
+    let address = wallet.address.clone();
+    let private_key = wallet.private_key.clone();
+    let mnemonic = Some(wallet.mnemonic.clone());
+
+    wallet.private_key.zeroize();
+    wallet.mnemonic.zeroize();
+
+    Ok((address, private_key, mnemonic))
+}
+
+fn read_sol_key_and_derive() -> Result<(String, String, Option<String>), String> {
+    println!();
+    println!(
+        "{}",
+        "Paste Solana private key (base58 encoded, 64 or 88 chars), then press Enter:".bold()
+    );
+    print!("> ");
+    io::stdout().flush().ok();
+
+    let stdin = io::stdin();
+    let mut line = String::new();
+    let read_result = stdin.lock().read_line(&mut line);
+    let mut key_str = line.trim().to_string();
+    line.zeroize();
+    read_result.map_err(|e| format!("Failed to read input: {}", e))?;
+
+    let keypair_result = crate::chain::sol::from_private_key(&key_str);
+    key_str.zeroize();
     let mut keypair = keypair_result?;
     let address = keypair.address.clone();
     let private_key = keypair.private_key.clone();
