@@ -511,34 +511,54 @@ pub fn store(name: &str) -> Result<(), String> {
             .to_string());
     }
 
-    println!(
-        "{}",
-        "Paste private key (64 hex chars, with or without 0x):".bold()
-    );
+    let is_solana = wallet.chain_family == crate::model::ChainFamily::Solana;
+
+    if is_solana {
+        println!(
+            "{}",
+            "Paste Solana private key (base58 encoded), then press Enter:".bold()
+        );
+    } else {
+        println!(
+            "{}",
+            "Paste private key (64 hex chars, with or without 0x):".bold()
+        );
+    }
     print!("> ");
     std::io::Write::flush(&mut std::io::stdout()).ok();
 
     let mut line = String::new();
     let read_result = std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut line);
-    let mut hex_str = line.trim().to_string();
+    let mut key_str = line.trim().to_string();
     line.zeroize();
     read_result.map_err(|e| format!("Failed to read input: {}", e))?;
 
     // Verify the key derives to the wallet's address.
-    let keypair_result = crate::chain::evm::from_private_key(&hex_str);
-    hex_str.zeroize();
-    let mut keypair = keypair_result?;
-    if !addresses_match(&keypair.address, &address) {
-        keypair.private_key.zeroize();
+    let (derived_address, private_key) = if is_solana {
+        let result = crate::chain::sol::from_private_key(&key_str);
+        key_str.zeroize();
+        let mut kp = result?;
+        let addr = kp.address.clone();
+        let key = kp.private_key.clone();
+        kp.private_key.zeroize();
+        (addr, key)
+    } else {
+        let result = crate::chain::evm::from_private_key(&key_str);
+        key_str.zeroize();
+        let mut kp = result?;
+        let addr = kp.address.clone();
+        let key = kp.private_key.clone();
+        kp.private_key.zeroize();
+        (addr, key)
+    };
+
+    if !addresses_match(&derived_address, &address) {
         return Err(format!(
             "Key derives to {} but wallet '{}' is at {}. Mismatch.",
-            keypair.address, name, address
+            derived_address, name, address
         ));
     }
     println!("{}", "✓ key matches wallet address".green());
-
-    let private_key = keypair.private_key.clone();
-    keypair.private_key.zeroize();
 
     // Push the key synchronously, then record the new BW ids locally.
     let mut wallet_for_push = wallet;
